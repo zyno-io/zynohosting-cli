@@ -216,3 +216,23 @@ test('revoke_deploy_token is idempotent: an id ZynoAuth no longer has is already
         await server.close();
     }
 });
+
+test('list_deploy_tokens and revoke_deploy_token return a tool error for an API key, without a request', async () => {
+    const server = await startFakeKeyServer();
+    const mcp = await connect(server.url, { ZYNOHOSTING_API_KEY: 'zak_tenant-key' });
+    try {
+        for (const [name, args] of [
+            ['list_deploy_tokens', { site: 'example.com' }],
+            ['revoke_deploy_token', { keyId: KEY_ID }]
+        ] as const) {
+            const result = await call(mcp.client, name, args);
+            assert(result.called.isError, result.text);
+            assert.match(result.text, /signed-in session/);
+            assert.match(result.text, /zynohosting login/);
+        }
+        assert.equal(server.seen.length, 0);
+    } finally {
+        await mcp.close();
+        await server.close();
+    }
+});

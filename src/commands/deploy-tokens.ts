@@ -6,7 +6,7 @@ import type { ConfigOverrides, ResolvedConfig } from '../config.js';
 import type { Handoff, HandoffDependencies } from '../deploy-tokens/handoff.js';
 import type { LoginFlow } from '../login/flow.js';
 
-import { ApiKeySummary, KeyRequestClient } from '../api/key-request-client.js';
+import { ApiKeySummary, KeyRequestClient, requireLoginForKeyManagement } from '../api/key-request-client.js';
 import { ManagerClient } from '../api/manager-client.js';
 import { configLocation, describeProfileKey, loadConfigFile, mutateProfile, resolveConfig, selectProfile } from '../config.js';
 import { assertTokenAllowedForSite, diagnoseDeployToken, selfFailure } from '../deploy-tokens/guard.js';
@@ -493,6 +493,7 @@ export async function listDeployTokens(
     const { json, env } = context(options, dependencies);
     const write = dependencies.write ?? ((message: string) => process.stdout.write(message));
     const config = await resolveConfig(options, env);
+    requireLoginForKeyManagement(config.credential);
     const client = new KeyRequestClient(requireAuthApiUrl(config));
     const siteId = siteRef ? (await new ManagerClient(config.apiUrl, config.credential).getSite(normalizeSiteRef(siteRef))).id : undefined;
     const keys = await client.list(config.credential, { siteId });

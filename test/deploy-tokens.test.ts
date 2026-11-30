@@ -825,3 +825,17 @@ test('a start response that does not match the contract is rejected', async () =
         await new Promise<void>(resolve => server.close(() => resolve()));
     }
 });
+
+test('a tenant API key cannot list or revoke deploy tokens, and no request is sent', async () => {
+    const context = await setup();
+    const env = { ZYNOHOSTING_CONFIG: context.file, ZYNOHOSTING_API_KEY: 'zak_tenant-key' };
+    const needsLogin = (error: unknown) => error instanceof CliError && error.code === 'login_required' && /zynohosting login/.test(error.message);
+    try {
+        await assert.rejects(listDeployTokens(undefined, context.options, { ...context.dependencies, env }), needsLogin);
+        await assert.rejects(listDeployTokens('example.com', context.options, { ...context.dependencies, env }), needsLogin);
+        await assert.rejects(revokeDeployToken(KEY_ID, context.options, { ...context.dependencies, env }), needsLogin);
+        assert.equal(context.server.seen.length, 0);
+    } finally {
+        await context.server.close();
+    }
+});

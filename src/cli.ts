@@ -269,7 +269,7 @@ export function createProgram(): Command {
         });
     deployTokens
         .command('list')
-        .description('list deploy tokens, for one site or for all of them')
+        .description('list deploy tokens, for one site or for all of them (needs a login, not an API key)')
         .argument('[site]', 'site ID or hostname')
         .addOption(environmentOption())
         .option('--json', 'emit JSON')
@@ -278,7 +278,7 @@ export function createProgram(): Command {
         });
     deployTokens
         .command('revoke')
-        .description('revoke a deploy token by id, or the one in ZYNOHOSTING_DEPLOY_TOKEN with --self')
+        .description('revoke a deploy token by id (needs a login, not an API key), or the one in ZYNOHOSTING_DEPLOY_TOKEN with --self')
         .argument('[keyId]', 'key id from `deploy-tokens list`')
         .option('--self', 'revoke the deploy token in ZYNOHOSTING_DEPLOY_TOKEN (the only form that token may run)')
         .addOption(environmentOption())

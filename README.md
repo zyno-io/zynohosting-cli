@@ -61,7 +61,7 @@ For CI, use a deploy token. It can deploy one site and nothing else. Create it o
 zynohosting deploy-tokens create example.com --production --github acme/web
 ```
 
-The token goes straight into a GitHub secret and is never printed. CI sets it as `ZYNOHOSTING_DEPLOY_TOKEN` and runs `zynohosting deploy ./dist --yes`. See [Deploy tokens](https://cli.zyno.host/cli/deploy-tokens). Use a tenant API key (`ZYNOHOSTING_API_KEY`) only for your own scripts, not for CI.
+The token goes straight into a GitHub secret and is never printed. CI sets it as `ZYNOHOSTING_DEPLOY_TOKEN` and runs `zynohosting deploy ./dist --yes`. See [Deploy tokens](https://cli.zyno.host/cli/deploy-tokens). Use a tenant API key (`ZYNOHOSTING_API_KEY`) only for your own scripts, not for CI. An API key cannot list or revoke deploy tokens; that needs `zynohosting login`.
 
 The CLI also accepts `--environment production|alpha|dev` and `--api-url`. The Hosting API URL comes from `--api-url`, `--environment`, `ZYNOHOSTING_API_URL`, `ZYNOHOSTING_ENVIRONMENT`, then `production`, and the saved login is the one for that URL. Credentials are resolved in this order:
 

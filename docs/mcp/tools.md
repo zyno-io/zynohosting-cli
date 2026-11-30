@@ -528,11 +528,11 @@ Input: `requestId`. Reports `pending`, `approved` (with `keyId`, `permissionKeys
 
 ### `list_deploy_tokens`
 
-Input: optional `site`. Lists token ids, previews, sites and environments, permission keys, approver, expiry, and last use.
+Input: optional `site`. Lists token ids, previews, sites and environments, permission keys, approver, expiry, and last use. Needs a signed-in login: with an API key it returns a `login_required` tool error.
 
 ### `revoke_deploy_token`
 
-Input: `keyId`. Revokes the token. CI that uses it stops deploying at once. Ask the user first. Idempotent: an id ZynoAuth no longer has returns `status: revoked` with `already_revoked: true`.
+Input: `keyId`. Revokes the token. CI that uses it stops deploying at once. Ask the user first. Idempotent: an id ZynoAuth no longer has returns `status: revoked` with `already_revoked: true`. Needs a signed-in login: with an API key it returns a `login_required` tool error.
 
 ## Complete downloads
 
