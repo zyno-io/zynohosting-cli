@@ -96,6 +96,8 @@ zynohosting deploy-tokens revoke <keyId>
 
 The list shows each token's id, short preview, sites and environments, extra permission keys, who approved it, expiry, and last use. It never shows a token. `list <site>` keeps the tokens granted that site. The list comes from ZynoAuth's `app=hosting` filter, so it holds hosting tokens only. A login that lacks `hosting.sitesRead` sees none.
 
+`list` and `revoke <keyId>` need a signed-in session (`zynohosting login`). With an API key (`ZYNOHOSTING_API_KEY` or a saved one) they fail with `login_required` before any request, because ZynoAuth only lets an API key authorize or manage itself. `revoke --self` is the way a token revokes itself.
+
 Revoking a token that ZynoAuth no longer has (already revoked, or no such id) is not an error: the command says so and exits 0.
 
 CI can revoke its own token:

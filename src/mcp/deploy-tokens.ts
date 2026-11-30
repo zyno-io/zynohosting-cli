@@ -6,7 +6,7 @@ import { z } from 'zod';
 import type { ManagerClient } from '../api/manager-client.js';
 import type { ResolvedConfig } from '../config.js';
 
-import { KeyRequestClient } from '../api/key-request-client.js';
+import { KeyRequestClient, requireLoginForKeyManagement } from '../api/key-request-client.js';
 import { normalizeSiteRef } from '../commands/deploy-site.js';
 import { assertTokenAllowedForSite } from '../deploy-tokens/guard.js';
 import { CliError } from '../errors.js';
@@ -185,13 +185,14 @@ export function registerDeployTokensMcp(server: McpServer, getClients: () => Pro
         {
             title: 'List deploy tokens',
             description:
-                'List deploy tokens for one site or all sites: id, short preview, sites and environments, permission keys, who approved it, when it expires and was last used. Never includes the token itself. Requires hosting.sitesRead.',
+                'List deploy tokens for one site or all sites: id, short preview, sites and environments, permission keys, who approved it, when it expires and was last used. Never includes the token itself. Requires hosting.sitesRead and a signed-in login: an API key is refused.',
             inputSchema: { site: z.string().min(1).optional().describe('Site hostname or ID. Omit to list every site.') },
             annotations: { readOnlyHint: true, openWorldHint: false }
         },
         async ({ site }) => {
             const { config, manager } = await getClients();
             if (!config.authApiUrl) throw new CliError('The ZynoAuth API URL is required.', 2, 'missing_auth_api_url');
+            requireLoginForKeyManagement(config.credential);
             const siteId = site ? (await manager.getSite(normalizeSiteRef(site))).id : undefined;
             const keys = await new KeyRequestClient(config.authApiUrl).list(config.credential, { siteId });
             return safeResult({
@@ -210,12 +211,13 @@ export function registerDeployTokensMcp(server: McpServer, getClients: () => Pro
         {
             title: 'Revoke a deploy token',
             description:
-                'Revoke a deploy token by its id from list_deploy_tokens. CI that uses it stops deploying at once (a deployment already running can finish for up to 20 minutes). Ask the user first. Idempotent. Requires hosting.deploy.',
+                'Revoke a deploy token by its id from list_deploy_tokens. CI that uses it stops deploying at once (a deployment already running can finish for up to 20 minutes). Ask the user first. Idempotent. Requires hosting.deploy and a signed-in login: an API key is refused.',
             inputSchema: { keyId: z.string().min(1).max(100) },
             annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }
         },
         async ({ keyId }) => {
             const { config } = await getClients();
+            requireLoginForKeyManagement(config.credential);
             if (!config.authApiUrl) throw new CliError('The ZynoAuth API URL is required.', 2, 'missing_auth_api_url');
             const { alreadyRevoked } = await new KeyRequestClient(config.authApiUrl).revoke(config.credential, keyId);
             return safeResult({

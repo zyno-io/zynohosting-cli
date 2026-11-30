@@ -285,6 +285,17 @@ function keyHints(value: unknown): string | undefined {
     return typeof id === 'string' && UUID.test(id) ? id : undefined;
 }
 
+/** ZynoAuth answers 403 to an API key on the key list and revoke routes, so refuse before the request. Only a person's login may use them. */
+export function requireLoginForKeyManagement(credential: ManagerCredential): void {
+    if (credential.type !== 'bearer') {
+        throw new CliError(
+            'Listing and revoking deploy tokens needs a signed-in session. Run `zynohosting login` (or use a browser login) instead of an API key.',
+            3,
+            'login_required'
+        );
+    }
+}
+
 export class KeyRequestClient {
     constructor(
         private readonly apiUrl: string,
@@ -405,6 +416,7 @@ export class KeyRequestClient {
     }
 
     async list(credential: ManagerCredential, filter: { siteId?: string | undefined } = {}): Promise<ApiKeySummary[]> {
+        requireLoginForKeyManagement(credential);
         const query = new URLSearchParams({ app: 'hosting' });
         const value = await requestJson(`${this.apiUrl}/tenant/api-keys?${query}`, {
             timeoutMs: this.timeoutMs,
@@ -438,6 +450,7 @@ export class KeyRequestClient {
 
     /** Revokes a key. ZynoAuth answers 404 for a key that is unknown, in another tenant, or already revoked: that is reported, not thrown. */
     async revoke(credential: ManagerCredential, keyId: string): Promise<{ alreadyRevoked: boolean }> {
+        requireLoginForKeyManagement(credential);
         try {
             await this.sendRevoke(credential, keyId);
             return { alreadyRevoked: false };
