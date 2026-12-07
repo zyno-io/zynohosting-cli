@@ -10,9 +10,9 @@ import { logout } from '../src/commands/logout.js';
 import { loadStoredConfig, updateProfile } from '../src/config.js';
 import { HttpError } from '../src/errors.js';
 
-const API_URL = 'https://hosting.api-alpha.zyno.dev';
-const SUITE_API_URL = 'https://suite.api-alpha.zyno.dev';
-const AUTH_API_URL = 'https://auth.api-alpha.zyno.dev';
+const API_URL = 'https://api-alpha.zyno.dev/hosting';
+const SUITE_API_URL = 'https://api-alpha.zyno.dev';
+const AUTH_API_URL = 'https://api-alpha.zyno.dev/auth';
 const RENEWAL_KEY = '11111111-1111-4111-8111-111111111111';
 const TENANT_ID = '00000000-0000-0000-0000-000000000024';
 

@@ -759,7 +759,7 @@ function publicTenantFromUrl(publicUrl: string): string {
 
 function publicEndpoints(publicUrl: string, suiteApiUrl: string, definitionId: string, formId: string, formName: string) {
     const tenant = publicTenantFromUrl(publicUrl);
-    const publicDefinition = `${suiteApiUrl}/public/forms/${encodeURIComponent(tenant)}/${encodeURIComponent(formId)}`;
+    const publicDefinition = `${suiteApiUrl}/forms/published/${encodeURIComponent(tenant)}/${encodeURIComponent(formId)}`;
     return {
         direct: publicUrl,
         iframe: `<iframe src="${escapeHtml(publicUrl)}" title="${escapeHtml(formName)}" style="width:100%;min-height:720px;border:0" loading="lazy"></iframe>`,

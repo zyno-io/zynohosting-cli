@@ -61,9 +61,9 @@ The file is JSON, version 3, with one profile per environment. A profile holds o
     "version": 3,
     "profiles": {
         "production": {
-            "apiUrl": "https://hosting.api.zyno.app",
-            "suiteApiUrl": "https://suite.api.zyno.app",
-            "authApiUrl": "https://auth.api.zyno.app",
+            "apiUrl": "https://api.zyno.app/hosting",
+            "suiteApiUrl": "https://api.zyno.app",
+            "authApiUrl": "https://api.zyno.app/auth",
             "logins": {
                 "aaaaaaaa-0000-4000-8000-00000000000a:00000000-0000-0000-0000-0000000000a1": {
                     "accountId": "aaaaaaaa-0000-4000-8000-00000000000a",
@@ -100,7 +100,7 @@ The file is JSON, version 3, with one profile per environment. A profile holds o
             "activeLogin": "aaaaaaaa-0000-4000-8000-00000000000a:00000000-0000-0000-0000-0000000000a1"
         },
         "alpha": {
-            "apiUrl": "https://hosting.api-alpha.zyno.dev",
+            "apiUrl": "https://api-alpha.zyno.dev/hosting",
             "apiKey": "...",
             "activeLogin": "api-key"
         },

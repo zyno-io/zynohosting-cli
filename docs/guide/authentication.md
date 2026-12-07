@@ -247,11 +247,13 @@ Or set it once for the process:
 export ZYNOHOSTING_ENVIRONMENT=alpha
 ```
 
-| Environment  | Hosting API                          | ZynoSuite API                      | ZynoAuth API                      |
-| ------------ | ------------------------------------ | ---------------------------------- | --------------------------------- |
-| `production` | `https://hosting.api.zyno.app`       | `https://suite.api.zyno.app`       | `https://auth.api.zyno.app`       |
-| `alpha`      | `https://hosting.api-alpha.zyno.dev` | `https://suite.api-alpha.zyno.dev` | `https://auth.api-alpha.zyno.dev` |
-| `dev`        | `http://localhost:39840`             | `http://localhost:39874`           | `http://localhost:39827`          |
+| Environment  | Hosting API                          | ZynoSuite API                | ZynoAuth API                      |
+| ------------ | ------------------------------------ | ---------------------------- | --------------------------------- |
+| `production` | `https://api.zyno.app/hosting`       | `https://api.zyno.app`       | `https://api.zyno.app/auth`       |
+| `alpha`      | `https://api-alpha.zyno.dev/hosting` | `https://api-alpha.zyno.dev` | `https://api-alpha.zyno.dev/auth` |
+| `dev`        | `http://localhost:39840`             | `http://localhost:39874`     | `http://localhost:39827`          |
+
+The production and alpha defaults sit behind the ZynoSuite API gateway. Logins saved against the earlier per-service hosts (`hosting.api.zyno.app` and `hosting.api-alpha.zyno.dev`, with their Suite and Auth counterparts) keep working: they are read as the matching environment and move to the gateway URLs without logging in again. Custom URLs are never rewritten.
 
 An explicit `--api-url` or `ZYNOHOSTING_API_URL` overrides the Hosting API, and a flag beats an environment variable: `--api-url`, `--environment`, `ZYNOHOSTING_API_URL`, `ZYNOHOSTING_ENVIRONMENT`. Form tools also accept `--suite-api-url` or `ZYNO_SUITE_API_URL`; renewal accepts `--auth-api-url` or `ZYNO_AUTH_API_URL`. When `--api-url` or `--environment` chose the Hosting URL, those variables are ignored (a flag-chosen login is never redirected); see the [configuration reference](../reference/configuration#resolution-order). Standard environments and recognized standard Hosting API URLs select matching companion endpoints automatically. Custom remote URLs must use HTTPS; HTTP is accepted only for localhost.
 

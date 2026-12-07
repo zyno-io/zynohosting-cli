@@ -22,6 +22,7 @@ import {
     type HostingEnvironment,
     loadStoredConfig,
     mutateProfile,
+    profileKeyForApiUrl,
     normalizeApiUrl,
     hostingUrlChosenByFlag,
     removeLegacyConfigIfMatching,
@@ -706,9 +707,12 @@ export function resolveLoginPageUrl(value: string | undefined, apiUrl: string): 
 }
 
 function defaultLoginPageUrl(apiUrl: string): string {
-    const hostname = new URL(apiUrl).hostname;
-    if (hostname === 'hosting.api-alpha.zyno.dev') return DEFAULT_ALPHA_LOGIN_URL;
-    if (hostname === 'hosting.api.zyno.app') return DEFAULT_PRODUCTION_LOGIN_URL;
+    const normalized = normalizeApiUrl(apiUrl);
+    // Matches the gateway URLs and the per-service hosts used before the gateway.
+    const environment = profileKeyForApiUrl(normalized);
+    if (environment === 'alpha') return DEFAULT_ALPHA_LOGIN_URL;
+    if (environment === 'production') return DEFAULT_PRODUCTION_LOGIN_URL;
+    const hostname = new URL(normalized).hostname;
     if (new Set(['localhost', '127.0.0.1', '[::1]']).has(hostname)) return DEFAULT_DEV_LOGIN_URL;
     throw new CliError(
         'The SPA login URL is not configured for this Hosting API. Pass --login-url or set ZYNOHOSTING_LOGIN_URL.',
