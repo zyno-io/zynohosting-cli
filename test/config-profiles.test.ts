@@ -1034,3 +1034,39 @@ test('two pending sign-ins of one kind are never merged into one slot', async ()
     assert.equal(profiles['url:https://hosting.api.zyno.app']?.pendingKeyRequest?.requestCode, 'b'.repeat(32));
     assert.equal(profiles['url:https://hosting.api.zyno.app']?.pendingKeyRequest?.deliveryUncertain, true);
 });
+
+test('a kept-apart url: profile uses its own stored Auth URL when selected by --api-url, and login keeps it apart', async () => {
+    const { file, env } = await configFile();
+    const key = 'url:https://api.zyno.app/hosting';
+    await writeFile(
+        file,
+        JSON.stringify({
+            version: 3,
+            profiles: {
+                production: { authApiUrl: 'https://auth.example.test', apiKey: 'prod-key' },
+                [key]: {
+                    authApiUrl: 'https://auth.custom.test',
+                    suiteApiUrl: 'https://suite.custom.test',
+                    logins: { [ACME_LOGIN]: tokenLogin('00000000-0000-0000-0000-0000000000a1', 'gw.jwt.sig') },
+                    activeLogin: ACME_LOGIN
+                }
+            }
+        })
+    );
+    const gateway = 'https://api.zyno.app/hosting';
+    const byFlag = await resolveConfig({ apiUrl: gateway }, env);
+    assert.equal(byFlag.authApiUrl, 'https://auth.custom.test');
+    assert.equal(byFlag.suiteApiUrl, 'https://suite.custom.test');
+    const byVariable = await resolveConfig({}, { ...env, ZYNOHOSTING_API_URL: gateway });
+    assert.equal(byVariable.authApiUrl, 'https://auth.custom.test');
+    // An explicit flag still wins over what the profile stored.
+    assert.equal((await resolveConfig({ apiUrl: gateway, authApiUrl: 'https://auth.flag.test' }, env)).authApiUrl, 'https://auth.flag.test');
+
+    await saveKey(file, env, 'new-key', { apiUrl: gateway });
+    const { profiles } = await loadConfigFile(file);
+    assert.deepEqual(Object.keys(profiles).sort(), ['production', key]);
+    assert.equal(profiles[key]?.authApiUrl, 'https://auth.custom.test');
+    assert.equal(profiles[key]?.suiteApiUrl, 'https://suite.custom.test');
+    assert.equal(profiles[key]?.apiKey, 'new-key');
+    assert.equal(profiles.production?.authApiUrl, 'https://auth.example.test');
+});

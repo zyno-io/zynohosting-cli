@@ -121,8 +121,8 @@ async function logoutEntry(
     const selection = selectionForKey(key, stored);
     // With --all every profile resolves its own URLs; selection overrides only describe the single selected one.
     const authApiUrl = isolated
-        ? resolveAuthApiUrl(undefined, stored, selection.apiUrl, isolatedEnvironment(env))
-        : resolveAuthApiUrl(options.authApiUrl, stored, selection.apiUrl, env, options.environment, hostingUrlChosenByFlag(options));
+        ? resolveAuthApiUrl(undefined, stored, selection.apiUrl, isolatedEnvironment(env), undefined, false, key)
+        : resolveAuthApiUrl(options.authApiUrl, stored, selection.apiUrl, env, options.environment, hostingUrlChosenByFlag(options), key);
     const configPath = typeof location === 'string' ? location : location.path;
     const store = (): RenewalTokenStore => dependencies.renewalTokenStore ?? createRenewalTokenStore(login?.renewalStore ?? 'system', configPath);
 

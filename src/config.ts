@@ -591,8 +591,24 @@ async function resolveConfigWithSource(
         overrides = {};
         env = isolatedEnvironment(env);
     }
-    const suiteApiUrl = resolveSuiteApiUrl(overrides.suiteApiUrl, stored, apiUrl, env, overrides.environment, hostingUrlChosenByFlag(overrides));
-    const authApiUrl = resolveAuthApiUrl(overrides.authApiUrl, stored, apiUrl, env, overrides.environment, hostingUrlChosenByFlag(overrides));
+    const suiteApiUrl = resolveSuiteApiUrl(
+        overrides.suiteApiUrl,
+        stored,
+        apiUrl,
+        env,
+        overrides.environment,
+        hostingUrlChosenByFlag(overrides),
+        selection.key
+    );
+    const authApiUrl = resolveAuthApiUrl(
+        overrides.authApiUrl,
+        stored,
+        apiUrl,
+        env,
+        overrides.environment,
+        hostingUrlChosenByFlag(overrides),
+        selection.key
+    );
     const overrideCredential = savedOnly ? undefined : injectedCredential(overrides, 'command options');
     const environmentCredential = savedOnly
         ? undefined
@@ -705,7 +721,8 @@ function resolveCompanionApiUrl(
     resolvedHostingApiUrl: string,
     env: NodeJS.ProcessEnv,
     environmentOverride: HostingEnvironment | undefined,
-    hostingUrlFromFlag: boolean
+    hostingUrlFromFlag: boolean,
+    selectedKey: string | undefined
 ): string | undefined {
     const forEnvironment = (value: string | undefined, lenient = false): string | undefined => {
         if (!value) return undefined;
@@ -724,15 +741,20 @@ function resolveCompanionApiUrl(
     const legacyDefault = inferred ? legacyDefaults[inferred] : undefined;
     if (inferred && sameUrl(storedUrl, legacyDefault)) storedUrl = defaults[inferred];
     const storedMatchesHosting = stored.apiUrl === undefined || canonicalHostingUrl(stored.apiUrl.replace(/\/+$/, '')) === resolvedHostingApiUrl;
-    // A Hosting URL chosen by a flag is never redirected by a ZYNO_*_API_URL or ZYNOHOSTING_ENVIRONMENT variable.
-    const result = hostingUrlFromFlag
-        ? override || (inferred ? defaults[inferred] : undefined) || (storedMatchesHosting ? storedUrl : undefined)
-        : override ||
-          forEnvironment(environmentOverride) ||
-          variable ||
-          forEnvironment(env.ZYNOHOSTING_ENVIRONMENT, true) ||
-          (storedMatchesHosting ? storedUrl : undefined) ||
-          (inferred ? defaults[inferred] : undefined);
+    const fallback = inferred ? defaults[inferred] : undefined;
+    // A profile kept under its own url: key (so apart from its environment's) is treated as a custom URL: what it stored
+    // is what it uses, and the environment default only fills a URL it never stored.
+    const result = selectedKey?.startsWith('url:')
+        ? override || (hostingUrlFromFlag ? undefined : variable) || (storedMatchesHosting ? storedUrl : undefined) || fallback
+        : // A Hosting URL chosen by a flag is never redirected by a ZYNO_*_API_URL or ZYNOHOSTING_ENVIRONMENT variable.
+          hostingUrlFromFlag
+          ? override || (inferred ? defaults[inferred] : undefined) || (storedMatchesHosting ? storedUrl : undefined)
+          : override ||
+            forEnvironment(environmentOverride) ||
+            variable ||
+            forEnvironment(env.ZYNOHOSTING_ENVIRONMENT, true) ||
+            (storedMatchesHosting ? storedUrl : undefined) ||
+            (inferred ? defaults[inferred] : undefined);
     return result === undefined ? undefined : normalizeApiUrl(result, label);
 }
 
@@ -742,7 +764,8 @@ export function resolveSuiteApiUrl(
     resolvedHostingApiUrl: string,
     env: NodeJS.ProcessEnv = process.env,
     environmentOverride?: HostingEnvironment,
-    hostingUrlFromFlag = false
+    hostingUrlFromFlag = false,
+    selectedKey?: string
 ): string | undefined {
     return resolveCompanionApiUrl(
         'Suite API',
@@ -755,7 +778,8 @@ export function resolveSuiteApiUrl(
         resolvedHostingApiUrl,
         env,
         environmentOverride,
-        hostingUrlFromFlag
+        hostingUrlFromFlag,
+        selectedKey
     );
 }
 
@@ -765,7 +789,8 @@ export function resolveAuthApiUrl(
     resolvedHostingApiUrl: string,
     env: NodeJS.ProcessEnv = process.env,
     environmentOverride?: HostingEnvironment,
-    hostingUrlFromFlag = false
+    hostingUrlFromFlag = false,
+    selectedKey?: string
 ): string | undefined {
     return resolveCompanionApiUrl(
         'Auth API',
@@ -778,7 +803,8 @@ export function resolveAuthApiUrl(
         resolvedHostingApiUrl,
         env,
         environmentOverride,
-        hostingUrlFromFlag
+        hostingUrlFromFlag,
+        selectedKey
     );
 }
 

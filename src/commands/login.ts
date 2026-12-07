@@ -154,8 +154,16 @@ export async function login(options: LoginOptions, dependencies: LoginDependenci
     const profileKey = selection.key;
     const apiUrl = selection.apiUrl;
     const stored = await loadStoredConfig(file, profileKey, { lenientLegacy: true });
-    const suiteApiUrl = resolveSuiteApiUrl(options.suiteApiUrl, stored, apiUrl, env, options.environment, hostingUrlChosenByFlag(options));
-    const authApiUrl = resolveAuthApiUrl(options.authApiUrl, stored, apiUrl, env, options.environment, hostingUrlChosenByFlag(options));
+    const suiteApiUrl = resolveSuiteApiUrl(
+        options.suiteApiUrl,
+        stored,
+        apiUrl,
+        env,
+        options.environment,
+        hostingUrlChosenByFlag(options),
+        profileKey
+    );
+    const authApiUrl = resolveAuthApiUrl(options.authApiUrl, stored, apiUrl, env, options.environment, hostingUrlChosenByFlag(options), profileKey);
     // Only an explicit --api-key is saved. A key that merely sits in the environment (as in CI) is never written to disk.
     const apiKey = options.apiKey;
     const json = options.json ?? false;
