@@ -7,6 +7,7 @@ import { ScopedTokenClient } from './api/scoped-token-client.js';
 import { attachCredentialRefresh, ensureFreshCredential } from './auth/credential-refresh.js';
 import { withRefreshLock } from './auth/file-lock.js';
 import {
+    API_KEY_LOGIN_ID,
     type LoginEntry,
     type StoredConfig,
     type StoredLogin,
@@ -146,10 +147,10 @@ async function readConfigFile(path: string): Promise<ConfigFile> {
             if (!profiles || typeof profiles !== 'object' || Array.isArray(profiles)) throw new Error('profiles must be an object');
             return {
                 version: 3,
-                profiles: Object.fromEntries(
+                profiles: foldEnvironmentUrlProfiles(
                     Object.entries(profiles as Record<string, unknown>).map(([key, profile]) => {
                         if (!profile || typeof profile !== 'object' || Array.isArray(profile)) throw new Error(`profile ${key} must be an object`);
-                        return [key, migrateLegacyProfile(key, parseStoredConfig(profile as Record<string, unknown>))];
+                        return [key, parseStoredConfig(profile as Record<string, unknown>)] as [string, StoredConfig];
                     })
                 )
             };
@@ -411,7 +412,59 @@ function migrateLegacyProfile(key: string, profile: StoredConfig): StoredConfig 
     if (sameUrl(profile.apiUrl, LEGACY_API_URLS[key])) migrated.apiUrl = API_URLS[key];
     if (sameUrl(profile.suiteApiUrl, LEGACY_SUITE_API_URLS[key])) migrated.suiteApiUrl = SUITE_API_URLS[key];
     if (sameUrl(profile.authApiUrl, LEGACY_AUTH_API_URLS[key])) migrated.authApiUrl = AUTH_API_URLS[key];
+    // A pending sign-in must be resumed or cancelled against the ZynoAuth it started on, which is this environment's.
+    if (profile.pendingDeviceLogin && sameUrl(profile.pendingDeviceLogin.authApiUrl, LEGACY_AUTH_API_URLS[key])) {
+        migrated.pendingDeviceLogin = { ...profile.pendingDeviceLogin, authApiUrl: AUTH_API_URLS[key] };
+    }
+    if (profile.pendingKeyRequest && sameUrl(profile.pendingKeyRequest.authApiUrl, LEGACY_AUTH_API_URLS[key])) {
+        migrated.pendingKeyRequest = { ...profile.pendingKeyRequest, authApiUrl: AUTH_API_URLS[key] };
+    }
     return migrated;
+}
+
+/** The environment key a saved `url:<U>` key stands for, when U is a built-in environment's current or legacy Hosting URL. */
+function environmentKeyForUrlKey(key: string): HostingEnvironment | undefined {
+    if (!key.startsWith('url:')) return undefined;
+    try {
+        return environmentForHostingUrl(normalizeApiUrl(key.slice(4)));
+    } catch {
+        return undefined;
+    }
+}
+
+/**
+ * A 0.7 login saved under `url:<gateway URL>` is the environment's own login now that the URL maps to its key. It is
+ * renamed to the environment key, or merged into the existing profile of that key, where the environment's entries win
+ * (including its selected login). Profiles under custom URLs are left alone. Then each profile is migrated.
+ */
+function foldEnvironmentUrlProfiles(entries: [string, StoredConfig][]): Record<string, StoredConfig> {
+    const result: Record<string, StoredConfig> = {};
+    const folded: [HostingEnvironment, StoredConfig][] = [];
+    for (const [key, profile] of entries) {
+        const environment = environmentKeyForUrlKey(key);
+        if (environment) folded.push([environment, profile]);
+        else result[key] = profile;
+    }
+    for (const [environment, profile] of folded) {
+        const existing = result[environment];
+        result[environment] = existing ? mergeProfiles(existing, profile) : profile;
+    }
+    return Object.fromEntries(Object.entries(result).map(([key, profile]) => [key, migrateLegacyProfile(key, profile)]));
+}
+
+function mergeProfiles(primary: StoredConfig, secondary: StoredConfig): StoredConfig {
+    const first = normalizeStoredConfig(primary);
+    const second = normalizeStoredConfig(secondary);
+    const logins = { ...second.logins, ...first.logins };
+    const retired = [...(first.retiredLogins ?? []), ...(second.retiredLogins ?? [])];
+    const active = [first.activeLogin, second.activeLogin].find(id => id !== undefined && (id in logins || id === API_KEY_LOGIN_ID));
+    const { activeLogin: _a, logins: _l, retiredLogins: _r, ...rest } = { ...second, ...first };
+    return {
+        ...rest,
+        ...(Object.keys(logins).length > 0 ? { logins } : {}),
+        ...(active === undefined ? {} : { activeLogin: active }),
+        ...(retired.length > 0 ? { retiredLogins: retired } : {})
+    };
 }
 
 export async function resolveConfig(
@@ -442,7 +495,7 @@ export async function resolveSavedProfile(
 
 export function missingCredentialError(selectedKey: string, file: ConfigFile, action: 'login' | 'logout' = 'login'): CliError {
     const saved = Object.entries(file.profiles)
-        .filter(([key, profile]) => key !== selectedKey && hasStoredCredential(profile))
+        .filter(([key, profile]) => key !== selectedKey && environmentKeyForUrlKey(key) !== selectedKey && hasStoredCredential(profile))
         .map(([key]) => key);
     if (saved.length === 0) {
         return new CliError('Hosting credentials are not configured. Run `zynohosting login` or set ZYNOHOSTING_API_KEY.', 2, 'missing_config');
