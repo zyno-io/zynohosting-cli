@@ -62,7 +62,7 @@ export async function logout(options: LogoutOptions = {}, dependencies: LogoutDe
             for (const entry of loginEntries(profile)) targets.push({ key, entry });
         }
     } else {
-        const selectedKey = selectProfile(options, env).key;
+        const selectedKey = selectProfile(options, env, Object.keys(configFile.profiles)).key;
         const entry = selectEntry(configFile.profiles[selectedKey] ?? {}, chooseLogin(options, env), describeProfileKey(selectedKey));
         if (entry) targets.push({ key: selectedKey, entry });
         else if (Object.values(configFile.profiles).some(hasStoredCredential)) {

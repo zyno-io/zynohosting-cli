@@ -28,7 +28,7 @@ import {
     removeLegacyConfigIfMatching,
     resolveAuthApiUrl,
     resolveSuiteApiUrl,
-    selectProfile
+    selectProfileFor
 } from '../config.js';
 import { CliError } from '../errors.js';
 import { openUrl } from '../login/browser.js';
@@ -150,7 +150,7 @@ export async function login(options: LoginOptions, dependencies: LoginDependenci
     const env = dependencies.env ?? process.env;
     const file = dependencies.configFile ?? configLocation(env);
     const configPath = typeof file === 'string' ? file : file.path;
-    const selection = selectProfile(options, env);
+    const selection = await selectProfileFor(file, options, env);
     const profileKey = selection.key;
     const apiUrl = selection.apiUrl;
     const stored = await loadStoredConfig(file, profileKey, { lenientLegacy: true });

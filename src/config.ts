@@ -233,19 +233,41 @@ export interface ProfileSelection {
  */
 export function selectProfile(
     overrides: Pick<ConfigOverrides, 'apiUrl' | 'environment'> = {},
-    env: NodeJS.ProcessEnv = process.env
+    env: NodeJS.ProcessEnv = process.env,
+    savedKeys: Iterable<string> = []
 ): ProfileSelection {
     // Each source is only parsed when the precedence reaches it, so an invalid variable cannot break a flag.
-    const apiUrl = canonicalHostingUrl(
-        normalizeApiUrl(
-            overrides.apiUrl ||
-                (overrides.environment ? API_URLS[parseEnvironment(overrides.environment)] : '') ||
-                env.ZYNOHOSTING_API_URL ||
-                (env.ZYNOHOSTING_ENVIRONMENT ? API_URLS[parseEnvironment(env.ZYNOHOSTING_ENVIRONMENT)] : '') ||
-                API_URLS.production
-        )
+    const explicitUrl = overrides.apiUrl || (!overrides.environment ? env.ZYNOHOSTING_API_URL : '');
+    const chosen = normalizeApiUrl(
+        overrides.apiUrl ||
+            (overrides.environment ? API_URLS[parseEnvironment(overrides.environment)] : '') ||
+            env.ZYNOHOSTING_API_URL ||
+            (env.ZYNOHOSTING_ENVIRONMENT ? API_URLS[parseEnvironment(env.ZYNOHOSTING_ENVIRONMENT)] : '') ||
+            API_URLS.production
     );
+    const apiUrl = canonicalHostingUrl(chosen);
+    // A saved profile that was kept apart from its environment's (different ZynoAuth or ZynoSuite) is chosen by its own URL.
+    if (explicitUrl) {
+        const saved = new Set(savedKeys);
+        const own = [`url:${chosen}`, `url:${apiUrl}`].find(key => saved.has(key));
+        if (own) return { key: own, apiUrl };
+    }
     return { key: profileKeyForApiUrl(apiUrl), apiUrl };
+}
+
+/** selectProfile that also knows which profiles are saved, for callers that have not loaded the config file. */
+export async function selectProfileFor(
+    target: ConfigTarget,
+    overrides: Pick<ConfigOverrides, 'apiUrl' | 'environment'> = {},
+    env: NodeJS.ProcessEnv = process.env
+): Promise<ProfileSelection> {
+    let keys: string[] = [];
+    try {
+        keys = Object.keys((await loadConfigFile(target, { lenientLegacy: true })).profiles);
+    } catch {
+        // An unreadable file is reported by the command's own read; selection falls back to the URL alone.
+    }
+    return selectProfile(overrides, env, keys);
 }
 
 /** True when --api-url or --environment, rather than a variable, chose the Hosting URL. */
@@ -258,7 +280,7 @@ export function describeProfileKey(key: string): string {
 }
 
 export function selectionForKey(key: string, stored: StoredConfig = {}): ProfileSelection {
-    if (key.startsWith('url:')) return { key, apiUrl: key.slice(4) };
+    if (key.startsWith('url:')) return { key, apiUrl: canonicalHostingUrl(key.slice(4)) };
     const apiUrl = API_URLS[key as HostingEnvironment];
     if (!stored.apiUrl) return { key, apiUrl: apiUrl ?? key };
     // A built-in environment's legacy URL is that environment's default; any other stored URL is respected.
@@ -439,24 +461,65 @@ function environmentKeyForUrlKey(key: string): HostingEnvironment | undefined {
  */
 function foldEnvironmentUrlProfiles(entries: [string, StoredConfig][]): Record<string, StoredConfig> {
     const result: Record<string, StoredConfig> = {};
-    const folded: [HostingEnvironment, StoredConfig][] = [];
+    const folded: [string, HostingEnvironment, StoredConfig][] = [];
     for (const [key, profile] of entries) {
         const environment = environmentKeyForUrlKey(key);
-        if (environment) folded.push([environment, profile]);
+        if (environment) folded.push([key, environment, migrateLegacyProfile(environment, profile)]);
         else result[key] = profile;
     }
-    for (const [environment, profile] of folded) {
+    for (const [key, environment, profile] of folded) {
         const existing = result[environment];
-        result[environment] = existing ? mergeProfiles(existing, profile) : profile;
+        if (!existing) result[environment] = profile;
+        else if (canMerge(environment, migrateLegacyProfile(environment, existing), profile)) result[environment] = mergeProfiles(existing, profile);
+        // Left under its own key so nothing is dropped and no token is sent to another ZynoAuth; `--api-url` still selects it.
+        else result[key] = profile;
     }
     return Object.fromEntries(Object.entries(result).map(([key, profile]) => [key, migrateLegacyProfile(key, profile)]));
 }
 
+function effectiveUrl(value: string | undefined, fallback: string): string {
+    if (!value) return fallback;
+    try {
+        return normalizeApiUrl(value);
+    } catch {
+        return value;
+    }
+}
+
+/**
+ * Two profiles for one environment are only one login set when a login saved in either would renew and be revoked at
+ * the same ZynoAuth and use the same ZynoSuite, and when merging would not have to choose between two pending records
+ * or two different API keys.
+ */
+function canMerge(environment: HostingEnvironment, first: StoredConfig, second: StoredConfig): boolean {
+    if (effectiveUrl(first.authApiUrl, AUTH_API_URLS[environment]) !== effectiveUrl(second.authApiUrl, AUTH_API_URLS[environment])) return false;
+    if (effectiveUrl(first.suiteApiUrl, SUITE_API_URLS[environment]) !== effectiveUrl(second.suiteApiUrl, SUITE_API_URLS[environment])) return false;
+    if (first.pendingDeviceLogin && second.pendingDeviceLogin) return false;
+    if (first.pendingKeyRequest && second.pendingKeyRequest) return false;
+    if (first.apiKey && second.apiKey && first.apiKey !== second.apiKey) return false;
+    return true;
+}
+
+function isNewer(next: StoredLogin, existing: StoredLogin): boolean {
+    return (next.createdAt ?? 0) !== (existing.createdAt ?? 0)
+        ? (next.createdAt ?? 0) > (existing.createdAt ?? 0)
+        : (next.expiresAt ?? 0) > (existing.expiresAt ?? 0);
+}
+
+/** `primary` is the environment's own profile. A login id in both keeps the newer, and the other is retired so it is revoked. */
 function mergeProfiles(primary: StoredConfig, secondary: StoredConfig): StoredConfig {
     const first = normalizeStoredConfig(primary);
     const second = normalizeStoredConfig(secondary);
-    const logins = { ...second.logins, ...first.logins };
+    const logins: Record<string, StoredLogin> = { ...first.logins };
     const retired = [...(first.retiredLogins ?? []), ...(second.retiredLogins ?? [])];
+    for (const [id, login] of Object.entries(second.logins ?? {})) {
+        const existing = logins[id];
+        if (!existing) logins[id] = login;
+        else if (isNewer(login, existing)) {
+            logins[id] = login;
+            retired.push(existing);
+        } else retired.push(login);
+    }
     const active = [first.activeLogin, second.activeLogin].find(id => id !== undefined && (id in logins || id === API_KEY_LOGIN_ID));
     const { activeLogin: _a, logins: _l, retiredLogins: _r, ...rest } = { ...second, ...first };
     return {
@@ -495,7 +558,7 @@ export async function resolveSavedProfile(
 
 export function missingCredentialError(selectedKey: string, file: ConfigFile, action: 'login' | 'logout' = 'login'): CliError {
     const saved = Object.entries(file.profiles)
-        .filter(([key, profile]) => key !== selectedKey && environmentKeyForUrlKey(key) !== selectedKey && hasStoredCredential(profile))
+        .filter(([key, profile]) => key !== selectedKey && hasStoredCredential(profile))
         .map(([key]) => key);
     if (saved.length === 0) {
         return new CliError('Hosting credentials are not configured. Run `zynohosting login` or set ZYNOHOSTING_API_KEY.', 2, 'missing_config');
@@ -519,7 +582,7 @@ async function resolveConfigWithSource(
 ): Promise<ResolvedConfig> {
     const location = configLocation(env);
     const configFile = await loadConfigFile(location);
-    const preselected = forced === undefined ? selectProfile(overrides, env) : undefined;
+    const preselected = forced === undefined ? selectProfile(overrides, env, Object.keys(configFile.profiles)) : undefined;
     const stored = configFile.profiles[forced?.key ?? preselected!.key] ?? {};
     const selection = preselected ?? selectionForKey(forced!.key, stored);
     const apiUrl = selection.apiUrl;

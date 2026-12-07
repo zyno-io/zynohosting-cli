@@ -884,7 +884,7 @@ test('a url: key for an environment merges into the existing environment profile
     assert.equal(production.logins?.[GLOBEX_LOGIN]?.accessToken, 'globex.jwt.sig');
 });
 
-test('a custom url: key is left alone and never suggested as a loop', async () => {
+test('a custom url: key is left alone, and a kept-apart environment url: key is suggested only when its flag selects it', async () => {
     const { file } = await configFile();
     await writeFile(
         file,
@@ -895,8 +895,11 @@ test('a custom url: key is left alone and never suggested as a loop', async () =
     );
     const loaded = await loadConfigFile(file);
     assert.deepEqual(Object.keys(loaded.profiles), ['url:https://api.zyno.app/other', 'url:https://hosting.example.com']);
-    const error = missingCredentialError('production', { version: 3, profiles: { 'url:https://api.zyno.app/hosting': { apiKey: 'k' } } });
-    assert.doesNotMatch(error.message, /--api-url https:\/\/api\.zyno\.app\/hosting/);
+    // A kept-apart url: profile is suggested only because `--api-url` with that URL now selects it, so the hint cannot loop.
+    const kept = { version: 3 as const, profiles: { 'url:https://api.zyno.app/hosting': { apiKey: 'k' } } };
+    const error = missingCredentialError('production', kept);
+    assert.match(error.message, /--api-url https:\/\/api\.zyno\.app\/hosting/);
+    assert.equal(selectProfile({ apiUrl: 'https://api.zyno.app/hosting' }, {}, Object.keys(kept.profiles)).key, 'url:https://api.zyno.app/hosting');
 });
 
 test('pending sign-ins saved with a legacy Auth URL move to the gateway Auth URL of their own environment only', async () => {
@@ -942,4 +945,92 @@ test('pending sign-ins saved with a legacy Auth URL move to the gateway Auth URL
     // A token never goes to a host outside its own environment: alpha keeps what it saved, and custom stays custom.
     assert.equal(profiles.alpha?.pendingDeviceLogin?.authApiUrl, 'https://auth.api.zyno.app');
     assert.equal(profiles['url:https://hosting.example.com']?.pendingDeviceLogin?.authApiUrl, 'https://auth.api.zyno.app');
+});
+
+test('a login id in both profiles keeps the newer one and retires the other so it is revoked', async () => {
+    const { file } = await configFile();
+    const base = tokenLogin('00000000-0000-0000-0000-0000000000a1', 'x');
+    await writeFile(
+        file,
+        JSON.stringify({
+            version: 3,
+            profiles: {
+                production: {
+                    logins: { [ACME_LOGIN]: { ...base, accessToken: 'old.jwt.sig', expiresAt: 1_000, renewalKey: RENEWAL_KEY } },
+                    activeLogin: ACME_LOGIN
+                },
+                'url:https://api.zyno.app/hosting': {
+                    logins: { [ACME_LOGIN]: { ...base, accessToken: 'live.jwt.sig', expiresAt: 9_000_000_000_000 } }
+                }
+            }
+        })
+    );
+    const production = (await loadConfigFile(file)).profiles.production!;
+    assert.equal(production.logins?.[ACME_LOGIN]?.accessToken, 'live.jwt.sig');
+    assert.deepEqual(
+        production.retiredLogins?.map(login => [login.accessToken, login.renewalKey]),
+        [['old.jwt.sig', RENEWAL_KEY]]
+    );
+    assert.equal(production.activeLogin, ACME_LOGIN);
+});
+
+test('a url: profile with a different ZynoAuth stays separate and is selected by its own URL', async () => {
+    const { file, env } = await configFile();
+    await writeFile(
+        file,
+        JSON.stringify({
+            version: 3,
+            profiles: {
+                production: { authApiUrl: 'https://auth.example.test', apiKey: 'prod-key' },
+                'url:https://api.zyno.app/hosting': {
+                    authApiUrl: 'https://api.zyno.app/auth',
+                    logins: { [ACME_LOGIN]: tokenLogin('00000000-0000-0000-0000-0000000000a1', 'gw.jwt.sig') },
+                    activeLogin: ACME_LOGIN
+                }
+            }
+        })
+    );
+    const { profiles } = await loadConfigFile(file);
+    assert.deepEqual(Object.keys(profiles).sort(), ['production', 'url:https://api.zyno.app/hosting']);
+    assert.equal(profiles.production?.authApiUrl, 'https://auth.example.test');
+    assert.equal(selectProfile({ apiUrl: 'https://api.zyno.app/hosting' }, env, Object.keys(profiles)).key, 'url:https://api.zyno.app/hosting');
+    assert.equal(selectProfile({ environment: 'production' }, env, Object.keys(profiles)).key, 'production');
+    const resolved = await resolveConfig({ apiUrl: 'https://api.zyno.app/hosting' }, env);
+    assert.equal(resolved.login?.id, ACME_LOGIN);
+    assert.equal(resolved.authApiUrl, 'https://api.zyno.app/auth');
+    assert.equal(apiKeyOf(await resolveConfig({ environment: 'production' }, env)), 'prod-key');
+    const hint = missingCredentialError('alpha', { version: 3, profiles });
+    assert.match(hint.message, /--environment production|--api-url https:\/\/api\.zyno\.app\/hosting/);
+});
+
+test('two pending sign-ins of one kind are never merged into one slot', async () => {
+    const { file } = await configFile();
+    const request = (code: string) => ({
+        requestCode: code.repeat(32),
+        userCode: 'ABCD-EFGH',
+        verificationUri: 'https://zyno.app/cli/key',
+        expiresAt: Date.now() + 600_000,
+        interval: 5,
+        authApiUrl: 'https://api.zyno.app/auth',
+        delivery: 'poll',
+        siteId: 's',
+        siteName: 'site',
+        environments: ['production'],
+        handoff: { kind: 'manual' },
+        deliveryUncertain: true
+    });
+    await writeFile(
+        file,
+        JSON.stringify({
+            version: 3,
+            profiles: {
+                production: { pendingKeyRequest: request('a') },
+                'url:https://hosting.api.zyno.app': { pendingKeyRequest: request('b') }
+            }
+        })
+    );
+    const { profiles } = await loadConfigFile(file);
+    assert.equal(profiles.production?.pendingKeyRequest?.requestCode, 'a'.repeat(32));
+    assert.equal(profiles['url:https://hosting.api.zyno.app']?.pendingKeyRequest?.requestCode, 'b'.repeat(32));
+    assert.equal(profiles['url:https://hosting.api.zyno.app']?.pendingKeyRequest?.deliveryUncertain, true);
 });

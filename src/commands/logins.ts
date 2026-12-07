@@ -9,7 +9,7 @@ import {
     loadConfigFile,
     missingCredentialError,
     mutateProfile,
-    selectProfile
+    selectProfileFor
 } from '../config.js';
 import { CliError } from '../errors.js';
 import { describeDeployToken } from './deploy-tokens.js';
@@ -92,10 +92,10 @@ export function summarizeLogins(profile: StoredConfig, now = Date.now()): LoginS
     return loginEntries(profile).map(entry => summarize(entry, entry.id === current?.id, now));
 }
 
-function context(options: LoginsOptions, dependencies: LoginsDependencies) {
+async function context(options: LoginsOptions, dependencies: LoginsDependencies) {
     const env = dependencies.env ?? process.env;
     const location = dependencies.configFile ?? configLocation(env);
-    const key = selectProfile(options, env).key;
+    const key = (await selectProfileFor(location, options, env)).key;
     const write = dependencies.write ?? ((message: string) => process.stdout.write(message));
     return { env, location, key, write, now: dependencies.now?.() ?? Date.now() };
 }
@@ -105,13 +105,13 @@ export async function savedLogins(
     options: LoginsOptions = {},
     dependencies: LoginsDependencies = {}
 ): Promise<{ profile: string; logins: LoginSummary[] }> {
-    const { location, key, now } = context(options, dependencies);
+    const { location, key, now } = await context(options, dependencies);
     const file = await loadConfigFile(location);
     return { profile: describeProfileKey(key), logins: summarizeLogins(file.profiles[key] ?? {}, now) };
 }
 
 export async function listLogins(options: LoginsOptions = {}, dependencies: LoginsDependencies = {}): Promise<LoginSummary[]> {
-    const { key, write } = context(options, dependencies);
+    const { key, write } = await context(options, dependencies);
     const { logins } = await savedLogins(options, dependencies);
     if (options.json) {
         write(`${JSON.stringify({ profile: describeProfileKey(key), logins })}\n`);
@@ -144,7 +144,7 @@ export async function listLogins(options: LoginsOptions = {}, dependencies: Logi
 }
 
 export async function useLogin(query: string, options: LoginsOptions = {}, dependencies: LoginsDependencies = {}): Promise<LoginSummary> {
-    const { location, key, write, now } = context(options, dependencies);
+    const { location, key, write, now } = await context(options, dependencies);
     const label = describeProfileKey(key);
     let chosen: LoginEntry | undefined;
     await mutateProfile(
@@ -178,7 +178,7 @@ export async function whoami(
     dependencies: LoginsDependencies = {}
 ): Promise<LoginSummary | LoginSummary[]> {
     if (options.all) return listLogins(options, dependencies);
-    const { env, location, key, write, now } = context(options, dependencies);
+    const { env, location, key, write, now } = await context(options, dependencies);
     // A deploy token is the credential commands use, so say what it allows instead of listing saved logins.
     if (env.ZYNOHOSTING_DEPLOY_TOKEN?.trim()) {
         await describeDeployToken({ ...options }, { env, write });
