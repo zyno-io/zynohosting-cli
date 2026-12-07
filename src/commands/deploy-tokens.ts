@@ -8,7 +8,7 @@ import type { LoginFlow } from '../login/flow.js';
 
 import { ApiKeySummary, KeyRequestClient, requireLoginForKeyManagement } from '../api/key-request-client.js';
 import { ManagerClient } from '../api/manager-client.js';
-import { configLocation, describeProfileKey, loadConfigFile, mutateProfile, resolveConfig, selectProfile } from '../config.js';
+import { configLocation, describeProfileKey, loadConfigFile, mutateProfile, resolveConfig, selectProfileFor } from '../config.js';
 import { assertTokenAllowedForSite, diagnoseDeployToken, selfFailure } from '../deploy-tokens/guard.js';
 import {
     DEFAULT_SECRET_NAME,
@@ -198,7 +198,7 @@ export async function createDeployToken(
 ): Promise<DeployTokenCreateResult> {
     const { json, env, write, emit, warn } = context(options, dependencies);
     const location = configLocation(env);
-    const profileKey = selectProfile(options, env).key;
+    const profileKey = (await selectProfileFor(location, options, env)).key;
     let client: KeyRequestClient;
     let authApiUrl: string;
     let pending: PendingKeyRequest | undefined;
@@ -586,7 +586,7 @@ export async function describeDeployToken(options: ConfigOverrides & { json?: bo
     if (json) {
         write(
             `${JSON.stringify({
-                profile: describeProfileKey(selectProfile(options, env).key),
+                profile: describeProfileKey((await selectProfileFor(configLocation(env), options, env)).key),
                 deployToken: {
                     keyId: info.keyId,
                     sites: info.sites.map(entry => ({ site: entry.site.fqdn, siteId: entry.siteId, environments: entry.environments })),

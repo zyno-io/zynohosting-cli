@@ -406,7 +406,7 @@ test('describes and edits a form over MCP without disturbing what it was not ask
             response.end(JSON.stringify({ error: 'Someone else has saved changes to this form since you opened it. Reload to pick them up.' }));
             return;
         }
-        if (request.url?.startsWith('/public/forms/acme/') && request.method === 'GET') {
+        if (request.url?.startsWith('/forms/published/acme/') && request.method === 'GET') {
             response.end(JSON.stringify({ id: EDITABLE_FORM_ID, tenantId: 'acme', definition: { id: form.activeDefinitionId } }));
             return;
         }

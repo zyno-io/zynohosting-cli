@@ -14,7 +14,7 @@ import { CliError, HttpError } from '../src/errors.js';
 import { pollDeviceApproval } from '../src/login/device.js';
 import { approvedPoll, DEVICE_CODE, JWT, RENEWAL_TOKEN, startFakeAuth, TENANT_ID, USER_CODE } from './support/fake-auth.js';
 
-const HOSTING_URL = 'https://hosting.api-alpha.zyno.dev';
+const HOSTING_URL = 'https://api-alpha.zyno.dev/hosting';
 
 async function setup(polls: Parameters<typeof startFakeAuth>[0]) {
     const root = await mkdtemp(join(tmpdir(), 'hosting-cli-device-'));

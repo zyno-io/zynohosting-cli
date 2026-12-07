@@ -7,6 +7,7 @@ import { ScopedTokenClient } from './api/scoped-token-client.js';
 import { attachCredentialRefresh, ensureFreshCredential } from './auth/credential-refresh.js';
 import { withRefreshLock } from './auth/file-lock.js';
 import {
+    API_KEY_LOGIN_ID,
     type LoginEntry,
     type StoredConfig,
     type StoredLogin,
@@ -146,10 +147,10 @@ async function readConfigFile(path: string): Promise<ConfigFile> {
             if (!profiles || typeof profiles !== 'object' || Array.isArray(profiles)) throw new Error('profiles must be an object');
             return {
                 version: 3,
-                profiles: Object.fromEntries(
+                profiles: foldEnvironmentUrlProfiles(
                     Object.entries(profiles as Record<string, unknown>).map(([key, profile]) => {
                         if (!profile || typeof profile !== 'object' || Array.isArray(profile)) throw new Error(`profile ${key} must be an object`);
-                        return [key, parseStoredConfig(profile as Record<string, unknown>)];
+                        return [key, parseStoredConfig(profile as Record<string, unknown>)] as [string, StoredConfig];
                     })
                 )
             };
@@ -164,7 +165,7 @@ async function readConfigFile(path: string): Promise<ConfigFile> {
                 `its saved API URL is invalid (${error instanceof Error ? error.message : String(error)}). Run \`zynohosting login\` again or delete the file`
             );
         }
-        return { version: 3, profiles: { [key]: legacy } };
+        return { version: 3, profiles: { [key]: migrateLegacyProfile(key, legacy) } };
     } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw error;
         const message = `Could not read config at ${path}: ${error instanceof Error ? error.message : String(error)}`;
@@ -218,8 +219,7 @@ export async function loadStoredConfig(
 /** Profile key: the environment name when the URL is that environment's Hosting API, else `url:<normalized URL>`. */
 export function profileKeyForApiUrl(apiUrl: string): string {
     const normalized = normalizeApiUrl(apiUrl);
-    const environment = (Object.entries(API_URLS) as [HostingEnvironment, string][]).find(([, url]) => url === normalized)?.[0];
-    return environment ?? `url:${normalized}`;
+    return environmentForHostingUrl(normalized) ?? `url:${normalized}`;
 }
 
 export interface ProfileSelection {
@@ -233,17 +233,41 @@ export interface ProfileSelection {
  */
 export function selectProfile(
     overrides: Pick<ConfigOverrides, 'apiUrl' | 'environment'> = {},
-    env: NodeJS.ProcessEnv = process.env
+    env: NodeJS.ProcessEnv = process.env,
+    savedKeys: Iterable<string> = []
 ): ProfileSelection {
     // Each source is only parsed when the precedence reaches it, so an invalid variable cannot break a flag.
-    const apiUrl = normalizeApiUrl(
+    const explicitUrl = overrides.apiUrl || (!overrides.environment ? env.ZYNOHOSTING_API_URL : '');
+    const chosen = normalizeApiUrl(
         overrides.apiUrl ||
             (overrides.environment ? API_URLS[parseEnvironment(overrides.environment)] : '') ||
             env.ZYNOHOSTING_API_URL ||
             (env.ZYNOHOSTING_ENVIRONMENT ? API_URLS[parseEnvironment(env.ZYNOHOSTING_ENVIRONMENT)] : '') ||
             API_URLS.production
     );
+    const apiUrl = canonicalHostingUrl(chosen);
+    // A saved profile that was kept apart from its environment's (different ZynoAuth or ZynoSuite) is chosen by its own URL.
+    if (explicitUrl) {
+        const saved = new Set(savedKeys);
+        const own = [`url:${chosen}`, `url:${apiUrl}`].find(key => saved.has(key));
+        if (own) return { key: own, apiUrl };
+    }
     return { key: profileKeyForApiUrl(apiUrl), apiUrl };
+}
+
+/** selectProfile that also knows which profiles are saved, for callers that have not loaded the config file. */
+export async function selectProfileFor(
+    target: ConfigTarget,
+    overrides: Pick<ConfigOverrides, 'apiUrl' | 'environment'> = {},
+    env: NodeJS.ProcessEnv = process.env
+): Promise<ProfileSelection> {
+    let keys: string[] = [];
+    try {
+        keys = Object.keys((await loadConfigFile(target, { lenientLegacy: true })).profiles);
+    } catch {
+        // An unreadable file is reported by the command's own read; selection falls back to the URL alone.
+    }
+    return selectProfile(overrides, env, keys);
 }
 
 /** True when --api-url or --environment, rather than a variable, chose the Hosting URL. */
@@ -256,9 +280,12 @@ export function describeProfileKey(key: string): string {
 }
 
 export function selectionForKey(key: string, stored: StoredConfig = {}): ProfileSelection {
-    if (key.startsWith('url:')) return { key, apiUrl: key.slice(4) };
+    if (key.startsWith('url:')) return { key, apiUrl: canonicalHostingUrl(key.slice(4)) };
     const apiUrl = API_URLS[key as HostingEnvironment];
-    return { key, apiUrl: stored.apiUrl ? normalizeApiUrl(stored.apiUrl) : (apiUrl ?? key) };
+    if (!stored.apiUrl) return { key, apiUrl: apiUrl ?? key };
+    // A built-in environment's legacy URL is that environment's default; any other stored URL is respected.
+    const storedUrl = normalizeApiUrl(stored.apiUrl);
+    return { key, apiUrl: isEnvironmentKey(key) && sameUrl(storedUrl, LEGACY_API_URLS[key]) ? API_URLS[key] : storedUrl };
 }
 
 /** Under the config lock, re-reads the file and replaces (or, with undefined, removes) only one profile before writing the v2 file. */
@@ -335,22 +362,173 @@ export function isolatedEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 const PROFILE_UPDATE_LOCK_WAIT_MS = 150_000;
 
 const API_URLS: Record<HostingEnvironment, string> = {
-    production: 'https://hosting.api.zyno.app',
-    alpha: 'https://hosting.api-alpha.zyno.dev',
+    production: 'https://api.zyno.app/hosting',
+    alpha: 'https://api-alpha.zyno.dev/hosting',
     dev: 'http://localhost:39840'
 };
 
 const SUITE_API_URLS: Record<HostingEnvironment, string> = {
-    production: 'https://suite.api.zyno.app',
-    alpha: 'https://suite.api-alpha.zyno.dev',
+    production: 'https://api.zyno.app',
+    alpha: 'https://api-alpha.zyno.dev',
     dev: 'http://localhost:39874'
 };
 
 const AUTH_API_URLS: Record<HostingEnvironment, string> = {
-    production: 'https://auth.api.zyno.app',
-    alpha: 'https://auth.api-alpha.zyno.dev',
+    production: 'https://api.zyno.app/auth',
+    alpha: 'https://api-alpha.zyno.dev/auth',
     dev: 'http://localhost:39827'
 };
+
+/**
+ * The per-service hosts the built-in environments used before the API gateway. Saved logins and flags that still name
+ * one of these are treated as the environment's default, which now sits behind the gateway.
+ */
+const LEGACY_API_URLS: Partial<Record<HostingEnvironment, string>> = {
+    production: 'https://hosting.api.zyno.app',
+    alpha: 'https://hosting.api-alpha.zyno.dev'
+};
+
+const LEGACY_SUITE_API_URLS: Partial<Record<HostingEnvironment, string>> = {
+    production: 'https://suite.api.zyno.app',
+    alpha: 'https://suite.api-alpha.zyno.dev'
+};
+
+const LEGACY_AUTH_API_URLS: Partial<Record<HostingEnvironment, string>> = {
+    production: 'https://auth.api.zyno.app',
+    alpha: 'https://auth.api-alpha.zyno.dev'
+};
+
+function isEnvironmentKey(key: string): key is HostingEnvironment {
+    return Object.hasOwn(API_URLS, key);
+}
+
+/** The environment whose current or legacy Hosting URL this is, if any. */
+function environmentForHostingUrl(normalized: string): HostingEnvironment | undefined {
+    return (Object.keys(API_URLS) as HostingEnvironment[]).find(
+        environment => API_URLS[environment] === normalized || LEGACY_API_URLS[environment] === normalized
+    );
+}
+
+/** Replaces a built-in environment's legacy Hosting URL with its gateway URL; any other URL is returned as given. */
+function canonicalHostingUrl(normalized: string): string {
+    const environment = environmentForHostingUrl(normalized);
+    return environment ? API_URLS[environment] : normalized;
+}
+
+function sameUrl(stored: string | undefined, expected: string | undefined): boolean {
+    if (!stored || !expected) return false;
+    try {
+        return normalizeApiUrl(stored) === expected;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * A profile saved under a built-in environment key keeps pointing at that environment after the move to the gateway:
+ * any stored URL equal to the environment's legacy default becomes the new default. Other stored URLs are custom and stay.
+ */
+function migrateLegacyProfile(key: string, profile: StoredConfig): StoredConfig {
+    if (!isEnvironmentKey(key)) return profile;
+    const migrated: StoredConfig = { ...profile };
+    if (sameUrl(profile.apiUrl, LEGACY_API_URLS[key])) migrated.apiUrl = API_URLS[key];
+    if (sameUrl(profile.suiteApiUrl, LEGACY_SUITE_API_URLS[key])) migrated.suiteApiUrl = SUITE_API_URLS[key];
+    if (sameUrl(profile.authApiUrl, LEGACY_AUTH_API_URLS[key])) migrated.authApiUrl = AUTH_API_URLS[key];
+    // A pending sign-in must be resumed or cancelled against the ZynoAuth it started on, which is this environment's.
+    if (profile.pendingDeviceLogin && sameUrl(profile.pendingDeviceLogin.authApiUrl, LEGACY_AUTH_API_URLS[key])) {
+        migrated.pendingDeviceLogin = { ...profile.pendingDeviceLogin, authApiUrl: AUTH_API_URLS[key] };
+    }
+    if (profile.pendingKeyRequest && sameUrl(profile.pendingKeyRequest.authApiUrl, LEGACY_AUTH_API_URLS[key])) {
+        migrated.pendingKeyRequest = { ...profile.pendingKeyRequest, authApiUrl: AUTH_API_URLS[key] };
+    }
+    return migrated;
+}
+
+/** The environment key a saved `url:<U>` key stands for, when U is a built-in environment's current or legacy Hosting URL. */
+function environmentKeyForUrlKey(key: string): HostingEnvironment | undefined {
+    if (!key.startsWith('url:')) return undefined;
+    try {
+        return environmentForHostingUrl(normalizeApiUrl(key.slice(4)));
+    } catch {
+        return undefined;
+    }
+}
+
+/**
+ * A 0.7 login saved under `url:<gateway URL>` is the environment's own login now that the URL maps to its key. It is
+ * renamed to the environment key, or merged into the existing profile of that key, where the environment's entries win
+ * (including its selected login). Profiles under custom URLs are left alone. Then each profile is migrated.
+ */
+function foldEnvironmentUrlProfiles(entries: [string, StoredConfig][]): Record<string, StoredConfig> {
+    const result: Record<string, StoredConfig> = {};
+    const folded: [string, HostingEnvironment, StoredConfig][] = [];
+    for (const [key, profile] of entries) {
+        const environment = environmentKeyForUrlKey(key);
+        if (environment) folded.push([key, environment, migrateLegacyProfile(environment, profile)]);
+        else result[key] = profile;
+    }
+    for (const [key, environment, profile] of folded) {
+        const existing = result[environment];
+        if (!existing) result[environment] = profile;
+        else if (canMerge(environment, migrateLegacyProfile(environment, existing), profile)) result[environment] = mergeProfiles(existing, profile);
+        // Left under its own key so nothing is dropped and no token is sent to another ZynoAuth; `--api-url` still selects it.
+        else result[key] = profile;
+    }
+    return Object.fromEntries(Object.entries(result).map(([key, profile]) => [key, migrateLegacyProfile(key, profile)]));
+}
+
+function effectiveUrl(value: string | undefined, fallback: string): string {
+    if (!value) return fallback;
+    try {
+        return normalizeApiUrl(value);
+    } catch {
+        return value;
+    }
+}
+
+/**
+ * Two profiles for one environment are only one login set when a login saved in either would renew and be revoked at
+ * the same ZynoAuth and use the same ZynoSuite, and when merging would not have to choose between two pending records
+ * or two different API keys.
+ */
+function canMerge(environment: HostingEnvironment, first: StoredConfig, second: StoredConfig): boolean {
+    if (effectiveUrl(first.authApiUrl, AUTH_API_URLS[environment]) !== effectiveUrl(second.authApiUrl, AUTH_API_URLS[environment])) return false;
+    if (effectiveUrl(first.suiteApiUrl, SUITE_API_URLS[environment]) !== effectiveUrl(second.suiteApiUrl, SUITE_API_URLS[environment])) return false;
+    if (first.pendingDeviceLogin && second.pendingDeviceLogin) return false;
+    if (first.pendingKeyRequest && second.pendingKeyRequest) return false;
+    if (first.apiKey && second.apiKey && first.apiKey !== second.apiKey) return false;
+    return true;
+}
+
+function isNewer(next: StoredLogin, existing: StoredLogin): boolean {
+    return (next.createdAt ?? 0) !== (existing.createdAt ?? 0)
+        ? (next.createdAt ?? 0) > (existing.createdAt ?? 0)
+        : (next.expiresAt ?? 0) > (existing.expiresAt ?? 0);
+}
+
+/** `primary` is the environment's own profile. A login id in both keeps the newer, and the other is retired so it is revoked. */
+function mergeProfiles(primary: StoredConfig, secondary: StoredConfig): StoredConfig {
+    const first = normalizeStoredConfig(primary);
+    const second = normalizeStoredConfig(secondary);
+    const logins: Record<string, StoredLogin> = { ...first.logins };
+    const retired = [...(first.retiredLogins ?? []), ...(second.retiredLogins ?? [])];
+    for (const [id, login] of Object.entries(second.logins ?? {})) {
+        const existing = logins[id];
+        if (!existing) logins[id] = login;
+        else if (isNewer(login, existing)) {
+            logins[id] = login;
+            retired.push(existing);
+        } else retired.push(login);
+    }
+    const active = [first.activeLogin, second.activeLogin].find(id => id !== undefined && (id in logins || id === API_KEY_LOGIN_ID));
+    const { activeLogin: _a, logins: _l, retiredLogins: _r, ...rest } = { ...second, ...first };
+    return {
+        ...rest,
+        ...(Object.keys(logins).length > 0 ? { logins } : {}),
+        ...(active === undefined ? {} : { activeLogin: active }),
+        ...(retired.length > 0 ? { retiredLogins: retired } : {})
+    };
+}
 
 export async function resolveConfig(
     overrides: ConfigOverrides = {},
@@ -404,7 +582,7 @@ async function resolveConfigWithSource(
 ): Promise<ResolvedConfig> {
     const location = configLocation(env);
     const configFile = await loadConfigFile(location);
-    const preselected = forced === undefined ? selectProfile(overrides, env) : undefined;
+    const preselected = forced === undefined ? selectProfile(overrides, env, Object.keys(configFile.profiles)) : undefined;
     const stored = configFile.profiles[forced?.key ?? preselected!.key] ?? {};
     const selection = preselected ?? selectionForKey(forced!.key, stored);
     const apiUrl = selection.apiUrl;
@@ -413,8 +591,24 @@ async function resolveConfigWithSource(
         overrides = {};
         env = isolatedEnvironment(env);
     }
-    const suiteApiUrl = resolveSuiteApiUrl(overrides.suiteApiUrl, stored, apiUrl, env, overrides.environment, hostingUrlChosenByFlag(overrides));
-    const authApiUrl = resolveAuthApiUrl(overrides.authApiUrl, stored, apiUrl, env, overrides.environment, hostingUrlChosenByFlag(overrides));
+    const suiteApiUrl = resolveSuiteApiUrl(
+        overrides.suiteApiUrl,
+        stored,
+        apiUrl,
+        env,
+        overrides.environment,
+        hostingUrlChosenByFlag(overrides),
+        selection.key
+    );
+    const authApiUrl = resolveAuthApiUrl(
+        overrides.authApiUrl,
+        stored,
+        apiUrl,
+        env,
+        overrides.environment,
+        hostingUrlChosenByFlag(overrides),
+        selection.key
+    );
     const overrideCredential = savedOnly ? undefined : injectedCredential(overrides, 'command options');
     const environmentCredential = savedOnly
         ? undefined
@@ -519,14 +713,16 @@ export function resolveApiUrl(override: string | undefined, env: NodeJS.ProcessE
 function resolveCompanionApiUrl(
     label: string,
     defaults: Record<HostingEnvironment, string>,
+    legacyDefaults: Partial<Record<HostingEnvironment, string>>,
     override: string | undefined,
     variable: string | undefined,
-    storedUrl: string | undefined,
+    storedUrlInput: string | undefined,
     stored: StoredConfig,
     resolvedHostingApiUrl: string,
     env: NodeJS.ProcessEnv,
     environmentOverride: HostingEnvironment | undefined,
-    hostingUrlFromFlag: boolean
+    hostingUrlFromFlag: boolean,
+    selectedKey: string | undefined
 ): string | undefined {
     const forEnvironment = (value: string | undefined, lenient = false): string | undefined => {
         if (!value) return undefined;
@@ -540,17 +736,25 @@ function resolveCompanionApiUrl(
         }
         return API_URLS[environment] === resolvedHostingApiUrl ? defaults[environment] : undefined;
     };
-    const inferred = (Object.entries(API_URLS) as [HostingEnvironment, string][]).find(([, hostingUrl]) => hostingUrl === resolvedHostingApiUrl)?.[0];
-    const storedMatchesHosting = stored.apiUrl === undefined || stored.apiUrl.replace(/\/+$/, '') === resolvedHostingApiUrl;
-    // A Hosting URL chosen by a flag is never redirected by a ZYNO_*_API_URL or ZYNOHOSTING_ENVIRONMENT variable.
-    const result = hostingUrlFromFlag
-        ? override || (inferred ? defaults[inferred] : undefined) || (storedMatchesHosting ? storedUrl : undefined)
-        : override ||
-          forEnvironment(environmentOverride) ||
-          variable ||
-          forEnvironment(env.ZYNOHOSTING_ENVIRONMENT, true) ||
-          (storedMatchesHosting ? storedUrl : undefined) ||
-          (inferred ? defaults[inferred] : undefined);
+    const inferred = (Object.keys(API_URLS) as HostingEnvironment[]).find(environment => API_URLS[environment] === resolvedHostingApiUrl);
+    let storedUrl = storedUrlInput;
+    const legacyDefault = inferred ? legacyDefaults[inferred] : undefined;
+    if (inferred && sameUrl(storedUrl, legacyDefault)) storedUrl = defaults[inferred];
+    const storedMatchesHosting = stored.apiUrl === undefined || canonicalHostingUrl(stored.apiUrl.replace(/\/+$/, '')) === resolvedHostingApiUrl;
+    const fallback = inferred ? defaults[inferred] : undefined;
+    // A profile kept under its own url: key (so apart from its environment's) is treated as a custom URL: what it stored
+    // is what it uses, and the environment default only fills a URL it never stored.
+    const result = selectedKey?.startsWith('url:')
+        ? override || (hostingUrlFromFlag ? undefined : variable) || (storedMatchesHosting ? storedUrl : undefined) || fallback
+        : // A Hosting URL chosen by a flag is never redirected by a ZYNO_*_API_URL or ZYNOHOSTING_ENVIRONMENT variable.
+          hostingUrlFromFlag
+          ? override || (inferred ? defaults[inferred] : undefined) || (storedMatchesHosting ? storedUrl : undefined)
+          : override ||
+            forEnvironment(environmentOverride) ||
+            variable ||
+            forEnvironment(env.ZYNOHOSTING_ENVIRONMENT, true) ||
+            (storedMatchesHosting ? storedUrl : undefined) ||
+            (inferred ? defaults[inferred] : undefined);
     return result === undefined ? undefined : normalizeApiUrl(result, label);
 }
 
@@ -560,11 +764,13 @@ export function resolveSuiteApiUrl(
     resolvedHostingApiUrl: string,
     env: NodeJS.ProcessEnv = process.env,
     environmentOverride?: HostingEnvironment,
-    hostingUrlFromFlag = false
+    hostingUrlFromFlag = false,
+    selectedKey?: string
 ): string | undefined {
     return resolveCompanionApiUrl(
         'Suite API',
         SUITE_API_URLS,
+        LEGACY_SUITE_API_URLS,
         override,
         env.ZYNO_SUITE_API_URL,
         stored.suiteApiUrl,
@@ -572,7 +778,8 @@ export function resolveSuiteApiUrl(
         resolvedHostingApiUrl,
         env,
         environmentOverride,
-        hostingUrlFromFlag
+        hostingUrlFromFlag,
+        selectedKey
     );
 }
 
@@ -582,11 +789,13 @@ export function resolveAuthApiUrl(
     resolvedHostingApiUrl: string,
     env: NodeJS.ProcessEnv = process.env,
     environmentOverride?: HostingEnvironment,
-    hostingUrlFromFlag = false
+    hostingUrlFromFlag = false,
+    selectedKey?: string
 ): string | undefined {
     return resolveCompanionApiUrl(
         'Auth API',
         AUTH_API_URLS,
+        LEGACY_AUTH_API_URLS,
         override,
         env.ZYNO_AUTH_API_URL,
         stored.authApiUrl,
@@ -594,7 +803,8 @@ export function resolveAuthApiUrl(
         resolvedHostingApiUrl,
         env,
         environmentOverride,
-        hostingUrlFromFlag
+        hostingUrlFromFlag,
+        selectedKey
     );
 }
 

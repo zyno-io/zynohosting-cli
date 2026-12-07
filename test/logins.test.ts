@@ -14,8 +14,8 @@ import { logout } from '../src/commands/logout.js';
 import { loadConfigFile, resolveConfig, updateProfile } from '../src/config.js';
 import { CliError } from '../src/errors.js';
 
-const API_URL = 'https://hosting.api-alpha.zyno.dev';
-const AUTH_URL = 'https://auth.api-alpha.zyno.dev';
+const API_URL = 'https://api-alpha.zyno.dev/hosting';
+const AUTH_URL = 'https://api-alpha.zyno.dev/auth';
 const ACME = '00000000-0000-0000-0000-0000000000a1';
 const GLOBEX = '00000000-0000-0000-0000-0000000000b2';
 /** The login id of a login whose account is unknown (its test token has no readable `sub`). */

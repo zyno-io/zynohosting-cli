@@ -22,12 +22,13 @@ import {
     type HostingEnvironment,
     loadStoredConfig,
     mutateProfile,
+    profileKeyForApiUrl,
     normalizeApiUrl,
     hostingUrlChosenByFlag,
     removeLegacyConfigIfMatching,
     resolveAuthApiUrl,
     resolveSuiteApiUrl,
-    selectProfile
+    selectProfileFor
 } from '../config.js';
 import { CliError } from '../errors.js';
 import { openUrl } from '../login/browser.js';
@@ -149,12 +150,20 @@ export async function login(options: LoginOptions, dependencies: LoginDependenci
     const env = dependencies.env ?? process.env;
     const file = dependencies.configFile ?? configLocation(env);
     const configPath = typeof file === 'string' ? file : file.path;
-    const selection = selectProfile(options, env);
+    const selection = await selectProfileFor(file, options, env);
     const profileKey = selection.key;
     const apiUrl = selection.apiUrl;
     const stored = await loadStoredConfig(file, profileKey, { lenientLegacy: true });
-    const suiteApiUrl = resolveSuiteApiUrl(options.suiteApiUrl, stored, apiUrl, env, options.environment, hostingUrlChosenByFlag(options));
-    const authApiUrl = resolveAuthApiUrl(options.authApiUrl, stored, apiUrl, env, options.environment, hostingUrlChosenByFlag(options));
+    const suiteApiUrl = resolveSuiteApiUrl(
+        options.suiteApiUrl,
+        stored,
+        apiUrl,
+        env,
+        options.environment,
+        hostingUrlChosenByFlag(options),
+        profileKey
+    );
+    const authApiUrl = resolveAuthApiUrl(options.authApiUrl, stored, apiUrl, env, options.environment, hostingUrlChosenByFlag(options), profileKey);
     // Only an explicit --api-key is saved. A key that merely sits in the environment (as in CI) is never written to disk.
     const apiKey = options.apiKey;
     const json = options.json ?? false;
@@ -706,9 +715,12 @@ export function resolveLoginPageUrl(value: string | undefined, apiUrl: string): 
 }
 
 function defaultLoginPageUrl(apiUrl: string): string {
-    const hostname = new URL(apiUrl).hostname;
-    if (hostname === 'hosting.api-alpha.zyno.dev') return DEFAULT_ALPHA_LOGIN_URL;
-    if (hostname === 'hosting.api.zyno.app') return DEFAULT_PRODUCTION_LOGIN_URL;
+    const normalized = normalizeApiUrl(apiUrl);
+    // Matches the gateway URLs and the per-service hosts used before the gateway.
+    const environment = profileKeyForApiUrl(normalized);
+    if (environment === 'alpha') return DEFAULT_ALPHA_LOGIN_URL;
+    if (environment === 'production') return DEFAULT_PRODUCTION_LOGIN_URL;
+    const hostname = new URL(normalized).hostname;
     if (new Set(['localhost', '127.0.0.1', '[::1]']).has(hostname)) return DEFAULT_DEV_LOGIN_URL;
     throw new CliError(
         'The SPA login URL is not configured for this Hosting API. Pass --login-url or set ZYNOHOSTING_LOGIN_URL.',

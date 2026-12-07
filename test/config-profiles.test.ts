@@ -11,6 +11,7 @@ import { logout } from '../src/commands/logout.js';
 import {
     configLocation,
     loadConfigFile,
+    missingCredentialError,
     profileKeyForApiUrl,
     resolveAuthApiUrl,
     resolveConfig,
@@ -23,8 +24,8 @@ import { CliError, HttpError } from '../src/errors.js';
 // The browser flow is what these tests exercise; a headless CI machine would otherwise pick the device flow.
 process.env.DISPLAY ||= ':0';
 
-const PRODUCTION_URL = 'https://hosting.api.zyno.app';
-const ALPHA_URL = 'https://hosting.api-alpha.zyno.dev';
+const PRODUCTION_URL = 'https://api.zyno.app/hosting';
+const ALPHA_URL = 'https://api-alpha.zyno.dev/hosting';
 const CUSTOM_URL = 'https://hosting.example.com';
 const RENEWAL_KEY = '11111111-1111-4111-8111-111111111111';
 
@@ -243,7 +244,7 @@ test('refresh updates only its profile and keeps a profile written while it was 
         'alpha',
         {
             apiUrl: ALPHA_URL,
-            authApiUrl: 'https://auth.api-alpha.zyno.dev',
+            authApiUrl: 'https://api-alpha.zyno.dev/auth',
             accessToken: 'old.jwt.signature',
             tenantId: '00000000-0000-0000-0000-000000000024',
             expiresAt: Date.now() - 1,
@@ -298,7 +299,7 @@ test('logout --all removes the other profiles when one revocation fails, then th
         'alpha',
         {
             apiUrl: ALPHA_URL,
-            authApiUrl: 'https://auth.api-alpha.zyno.dev',
+            authApiUrl: 'https://api-alpha.zyno.dev/auth',
             accessToken: 'alpha.jwt.signature',
             expiresAt: Date.now() + 3_600_000,
             scopedToken: true
@@ -350,7 +351,7 @@ test('--environment beats ZYNO_AUTH_API_URL, so a production renewal token never
     const seen: string[] = [];
     const resolved = await resolveConfig(
         { environment: 'production' },
-        { ...env, ZYNO_AUTH_API_URL: 'https://auth.api-alpha.zyno.dev' },
+        { ...env, ZYNO_AUTH_API_URL: 'https://api-alpha.zyno.dev/auth' },
         {
             renewalTokenStore: store,
             scopedTokenClient: apiUrl => {
@@ -363,8 +364,8 @@ test('--environment beats ZYNO_AUTH_API_URL, so a production renewal token never
             }
         }
     );
-    assert.deepEqual(seen, ['https://auth.api.zyno.app']);
-    assert.equal(resolved.authApiUrl, 'https://auth.api.zyno.app');
+    assert.deepEqual(seen, ['https://api.zyno.app/auth']);
+    assert.equal(resolved.authApiUrl, 'https://api.zyno.app/auth');
     // Without the flag the explicit variable still applies, and a flag URL beats it.
     assert.equal(resolveAuthApiUrl(undefined, {}, PRODUCTION_URL, { ZYNO_AUTH_API_URL: 'https://auth.example.com' }), 'https://auth.example.com');
     assert.equal(
@@ -373,7 +374,7 @@ test('--environment beats ZYNO_AUTH_API_URL, so a production renewal token never
     );
     assert.equal(
         resolveSuiteApiUrl(undefined, {}, PRODUCTION_URL, { ZYNO_SUITE_API_URL: 'https://suite.example.com' }, 'production'),
-        'https://suite.api.zyno.app'
+        'https://api.zyno.app'
     );
 });
 
@@ -402,7 +403,7 @@ test('logout --all ignores endpoint selectors in the environment and explains a 
             }
         }
     );
-    assert.deepEqual(seen, ['https://auth.api-alpha.zyno.dev']);
+    assert.deepEqual(seen, ['https://api-alpha.zyno.dev/auth']);
 
     await updateProfile(
         `url:${CUSTOM_URL}`,
@@ -572,7 +573,7 @@ test('re-login removes the superseded credential from the legacy file (renewable
     );
     const revoked: string[] = [];
     await browserLogin(
-        { renewable: true, authApiUrl: 'https://auth.api.zyno.app' },
+        { renewable: true, authApiUrl: 'https://api.zyno.app/auth' },
         {
             env,
             renewalTokenStore: store,
@@ -641,7 +642,7 @@ test('renewing a legacy-sourced login holds the legacy lock too, and keeps the l
 
 test('a flag-chosen Hosting URL ignores ZYNO_AUTH_API_URL for renewal and for what login saves', async () => {
     const { file, env } = await configFile();
-    const alphaAuth = 'https://auth.api-alpha.zyno.dev';
+    const alphaAuth = 'https://api-alpha.zyno.dev/auth';
     await updateProfile(
         'production',
         { apiUrl: PRODUCTION_URL, accessToken: 'old.jwt.signature', expiresAt: Date.now() - 1, renewalKey: RENEWAL_KEY, scopedToken: true },
@@ -663,15 +664,15 @@ test('a flag-chosen Hosting URL ignores ZYNO_AUTH_API_URL for renewal and for wh
             }
         }
     );
-    assert.deepEqual(seen, ['https://auth.api.zyno.app']);
+    assert.deepEqual(seen, ['https://api.zyno.app/auth']);
 
     await login(
         { apiUrl: PRODUCTION_URL, apiKey: 'prod-key' },
         { configFile: file, env: { ...env, ZYNO_AUTH_API_URL: alphaAuth, ZYNO_SUITE_API_URL: 'https://suite.evil.example.com' }, write: () => {} }
     );
     const saved = (await rawFile(file)).profiles?.production;
-    assert.equal(saved?.authApiUrl, 'https://auth.api.zyno.app');
-    assert.equal(saved?.suiteApiUrl, 'https://suite.api.zyno.app');
+    assert.equal(saved?.authApiUrl, 'https://api.zyno.app/auth');
+    assert.equal(saved?.suiteApiUrl, 'https://api.zyno.app');
 
     // Explicit flags still win, a custom Hosting URL falls back to the saved profile URL, and without a flag the variable applies.
     assert.equal(
@@ -686,8 +687,8 @@ test('a flag-chosen Hosting URL ignores ZYNO_AUTH_API_URL for renewal and for wh
 });
 
 test('an invalid ZYNOHOSTING_ENVIRONMENT only fails where it selects the Hosting URL', async () => {
-    assert.equal(resolveAuthApiUrl(undefined, {}, PRODUCTION_URL, { ZYNOHOSTING_ENVIRONMENT: 'bogus' }), 'https://auth.api.zyno.app');
-    assert.equal(resolveSuiteApiUrl(undefined, {}, PRODUCTION_URL, { ZYNOHOSTING_ENVIRONMENT: 'bogus' }), 'https://suite.api.zyno.app');
+    assert.equal(resolveAuthApiUrl(undefined, {}, PRODUCTION_URL, { ZYNOHOSTING_ENVIRONMENT: 'bogus' }), 'https://api.zyno.app/auth');
+    assert.equal(resolveSuiteApiUrl(undefined, {}, PRODUCTION_URL, { ZYNOHOSTING_ENVIRONMENT: 'bogus' }), 'https://api.zyno.app');
     const { file, env } = await configFile();
     await login(
         { apiUrl: PRODUCTION_URL, apiKey: 'prod-key' },
@@ -722,3 +723,350 @@ class MemoryStore implements RenewalTokenStore {
         this.values.delete(key);
     }
 }
+
+const LEGACY_HOSTS = {
+    production: {
+        apiUrl: 'https://hosting.api.zyno.app',
+        suiteApiUrl: 'https://suite.api.zyno.app',
+        authApiUrl: 'https://auth.api.zyno.app',
+        gateway: 'https://api.zyno.app'
+    },
+    alpha: {
+        apiUrl: 'https://hosting.api-alpha.zyno.dev',
+        suiteApiUrl: 'https://suite.api-alpha.zyno.dev',
+        authApiUrl: 'https://auth.api-alpha.zyno.dev',
+        gateway: 'https://api-alpha.zyno.dev'
+    }
+} as const;
+
+test('profile keys map both the legacy and the gateway URLs of each environment to its key', () => {
+    for (const [environment, legacy] of Object.entries(LEGACY_HOSTS)) {
+        assert.equal(profileKeyForApiUrl(legacy.apiUrl), environment);
+        assert.equal(profileKeyForApiUrl(`${legacy.gateway}/hosting`), environment);
+    }
+    assert.equal(profileKeyForApiUrl('https://hosting.example.com/hosting'), 'url:https://hosting.example.com/hosting');
+});
+
+for (const [environment, legacy] of Object.entries(LEGACY_HOSTS)) {
+    test(`a saved legacy ${environment} profile moves to the gateway without logging in again`, async () => {
+        const { file, env } = await configFile();
+        await writeFile(
+            file,
+            JSON.stringify({
+                version: 3,
+                profiles: {
+                    [environment]: { apiUrl: legacy.apiUrl, suiteApiUrl: legacy.suiteApiUrl, authApiUrl: legacy.authApiUrl, apiKey: 'saved-key' }
+                }
+            })
+        );
+        for (const overrides of [{ environment: environment as 'production' | 'alpha' }, { apiUrl: legacy.apiUrl }, {}]) {
+            if (Object.keys(overrides).length === 0 && environment === 'alpha') continue;
+            const resolved = await resolveConfig(overrides, env);
+            assert.equal(apiKeyOf(resolved), 'saved-key');
+            assert.equal(resolved.apiUrl, `${legacy.gateway}/hosting`);
+            assert.equal(resolved.suiteApiUrl, legacy.gateway);
+            assert.equal(resolved.authApiUrl, `${legacy.gateway}/auth`);
+        }
+        const loaded = (await loadConfigFile(file)).profiles[environment];
+        assert.equal(loaded?.apiUrl, `${legacy.gateway}/hosting`);
+        assert.equal(loaded?.suiteApiUrl, legacy.gateway);
+        assert.equal(loaded?.authApiUrl, `${legacy.gateway}/auth`);
+    });
+
+    test(`a flat legacy ${environment} config file resolves to the gateway and keeps its login`, async () => {
+        const { file, env } = await configFile();
+        await writeFile(file, JSON.stringify({ apiUrl: legacy.apiUrl, suiteApiUrl: legacy.suiteApiUrl, apiKey: 'flat-key' }));
+        const resolved = await resolveConfig({ environment: environment as 'production' | 'alpha' }, env);
+        assert.equal(apiKeyOf(resolved), 'flat-key');
+        assert.equal(resolved.apiUrl, `${legacy.gateway}/hosting`);
+        assert.equal(resolved.suiteApiUrl, legacy.gateway);
+        assert.deepEqual(Object.keys((await loadConfigFile(file)).profiles), [environment]);
+    });
+}
+
+test('a saved custom Hosting, Suite, and Auth URL is preserved exactly', async () => {
+    const { file, env } = await configFile();
+    await writeFile(
+        file,
+        JSON.stringify({
+            version: 3,
+            profiles: {
+                [`url:${CUSTOM_URL}`]: {
+                    apiUrl: CUSTOM_URL,
+                    suiteApiUrl: 'https://suite.example.com',
+                    authApiUrl: 'https://auth.example.com',
+                    apiKey: 'custom-key'
+                }
+            }
+        })
+    );
+    const resolved = await resolveConfig({ apiUrl: CUSTOM_URL }, env);
+    assert.equal(apiKeyOf(resolved), 'custom-key');
+    assert.equal(resolved.apiUrl, CUSTOM_URL);
+    assert.equal(resolved.suiteApiUrl, 'https://suite.example.com');
+    assert.equal(resolved.authApiUrl, 'https://auth.example.com');
+    assert.equal(selectProfile({}, { ZYNOHOSTING_API_URL: `${CUSTOM_URL}/x` }).apiUrl, `${CUSTOM_URL}/x`);
+});
+
+test('a custom Suite URL saved under a built-in environment is kept while the legacy Hosting URL migrates', async () => {
+    const { file, env } = await configFile();
+    await writeFile(
+        file,
+        JSON.stringify({
+            version: 3,
+            profiles: { production: { apiUrl: 'https://hosting.api.zyno.app', suiteApiUrl: 'https://suite.example.com', apiKey: 'k' } }
+        })
+    );
+    const resolved = await resolveConfig({}, env);
+    assert.equal(resolved.apiUrl, 'https://api.zyno.app/hosting');
+    assert.equal(resolved.suiteApiUrl, 'https://suite.example.com');
+});
+
+const ACME_LOGIN = 'aaaaaaaa-0000-4000-8000-00000000000a:00000000-0000-0000-0000-0000000000a1';
+const GLOBEX_LOGIN = 'aaaaaaaa-0000-4000-8000-00000000000a:00000000-0000-0000-0000-0000000000b2';
+
+function tokenLogin(tenantId: string, accessToken: string) {
+    return { tenantId, accountId: 'aaaaaaaa-0000-4000-8000-00000000000a', accessToken, expiresAt: Date.now() + 3_600_000, scopedToken: true };
+}
+
+test('a 0.7 login saved under a url: key for the gateway URL is renamed to the environment key and selectable', async () => {
+    const { file, env } = await configFile();
+    await writeFile(
+        file,
+        JSON.stringify({
+            version: 3,
+            profiles: {
+                'url:https://api.zyno.app/hosting': {
+                    apiUrl: 'https://api.zyno.app/hosting',
+                    authApiUrl: 'https://api.zyno.app/auth',
+                    logins: { [ACME_LOGIN]: tokenLogin('00000000-0000-0000-0000-0000000000a1', 'acme.jwt.sig') },
+                    activeLogin: ACME_LOGIN
+                },
+                'url:https://api-alpha.zyno.dev/hosting/': { apiKey: 'alpha-key', activeLogin: 'api-key' }
+            }
+        })
+    );
+    const loaded = await loadConfigFile(file);
+    assert.deepEqual(Object.keys(loaded.profiles).sort(), ['alpha', 'production']);
+    const resolved = await resolveConfig({ environment: 'production' }, env);
+    assert.equal(resolved.login?.id, ACME_LOGIN);
+    assert.equal(resolved.apiUrl, 'https://api.zyno.app/hosting');
+    assert.equal(apiKeyOf(await resolveConfig({ apiUrl: 'https://api-alpha.zyno.dev/hosting' }, env)), 'alpha-key');
+});
+
+test('a url: key for an environment merges into the existing environment profile, which wins', async () => {
+    const { file, env } = await configFile();
+    await writeFile(
+        file,
+        JSON.stringify({
+            version: 3,
+            profiles: {
+                production: {
+                    apiUrl: 'https://api.zyno.app/hosting',
+                    logins: { [ACME_LOGIN]: tokenLogin('00000000-0000-0000-0000-0000000000a1', 'env.jwt.sig') },
+                    activeLogin: ACME_LOGIN
+                },
+                'url:https://hosting.api.zyno.app': {
+                    logins: {
+                        [ACME_LOGIN]: tokenLogin('00000000-0000-0000-0000-0000000000a1', 'url.jwt.sig'),
+                        [GLOBEX_LOGIN]: tokenLogin('00000000-0000-0000-0000-0000000000b2', 'globex.jwt.sig')
+                    },
+                    activeLogin: GLOBEX_LOGIN
+                }
+            }
+        })
+    );
+    const { profiles } = await loadConfigFile(file);
+    assert.deepEqual(Object.keys(profiles), ['production']);
+    const production = profiles.production!;
+    assert.equal(production.activeLogin, ACME_LOGIN);
+    assert.equal(production.logins?.[ACME_LOGIN]?.accessToken, 'env.jwt.sig');
+    assert.equal(production.logins?.[GLOBEX_LOGIN]?.accessToken, 'globex.jwt.sig');
+});
+
+test('a custom url: key is left alone, and a kept-apart environment url: key is suggested only when its flag selects it', async () => {
+    const { file } = await configFile();
+    await writeFile(
+        file,
+        JSON.stringify({
+            version: 3,
+            profiles: { 'url:https://api.zyno.app/other': { apiKey: 'custom' }, 'url:https://hosting.example.com': { apiKey: 'custom2' } }
+        })
+    );
+    const loaded = await loadConfigFile(file);
+    assert.deepEqual(Object.keys(loaded.profiles), ['url:https://api.zyno.app/other', 'url:https://hosting.example.com']);
+    // A kept-apart url: profile is suggested only because `--api-url` with that URL now selects it, so the hint cannot loop.
+    const kept = { version: 3 as const, profiles: { 'url:https://api.zyno.app/hosting': { apiKey: 'k' } } };
+    const error = missingCredentialError('production', kept);
+    assert.match(error.message, /--api-url https:\/\/api\.zyno\.app\/hosting/);
+    assert.equal(selectProfile({ apiUrl: 'https://api.zyno.app/hosting' }, {}, Object.keys(kept.profiles)).key, 'url:https://api.zyno.app/hosting');
+});
+
+test('pending sign-ins saved with a legacy Auth URL move to the gateway Auth URL of their own environment only', async () => {
+    const { file } = await configFile();
+    const device = (authApiUrl: string) => ({
+        deviceCode: 'd'.repeat(32),
+        userCode: 'ABCD-EFGH',
+        verificationUri: 'https://zyno.app/cli/device',
+        expiresAt: Date.now() + 600_000,
+        interval: 5,
+        authApiUrl,
+        renewable: false,
+        permissionKeys: [],
+        name: 'cli'
+    });
+    const key = (authApiUrl: string) => ({
+        requestCode: 'r'.repeat(32),
+        userCode: 'ABCD-EFGH',
+        verificationUri: 'https://zyno.app/cli/key',
+        expiresAt: Date.now() + 600_000,
+        interval: 5,
+        authApiUrl,
+        delivery: 'poll',
+        siteId: 's',
+        siteName: 'site',
+        environments: ['production'],
+        handoff: { kind: 'manual' }
+    });
+    await writeFile(
+        file,
+        JSON.stringify({
+            version: 3,
+            profiles: {
+                production: { pendingDeviceLogin: device('https://auth.api.zyno.app'), pendingKeyRequest: key('https://auth.api.zyno.app') },
+                alpha: { pendingDeviceLogin: device('https://auth.api.zyno.app') },
+                'url:https://hosting.example.com': { pendingDeviceLogin: device('https://auth.api.zyno.app') }
+            }
+        })
+    );
+    const { profiles } = await loadConfigFile(file);
+    assert.equal(profiles.production?.pendingDeviceLogin?.authApiUrl, 'https://api.zyno.app/auth');
+    assert.equal(profiles.production?.pendingKeyRequest?.authApiUrl, 'https://api.zyno.app/auth');
+    // A token never goes to a host outside its own environment: alpha keeps what it saved, and custom stays custom.
+    assert.equal(profiles.alpha?.pendingDeviceLogin?.authApiUrl, 'https://auth.api.zyno.app');
+    assert.equal(profiles['url:https://hosting.example.com']?.pendingDeviceLogin?.authApiUrl, 'https://auth.api.zyno.app');
+});
+
+test('a login id in both profiles keeps the newer one and retires the other so it is revoked', async () => {
+    const { file } = await configFile();
+    const base = tokenLogin('00000000-0000-0000-0000-0000000000a1', 'x');
+    await writeFile(
+        file,
+        JSON.stringify({
+            version: 3,
+            profiles: {
+                production: {
+                    logins: { [ACME_LOGIN]: { ...base, accessToken: 'old.jwt.sig', expiresAt: 1_000, renewalKey: RENEWAL_KEY } },
+                    activeLogin: ACME_LOGIN
+                },
+                'url:https://api.zyno.app/hosting': {
+                    logins: { [ACME_LOGIN]: { ...base, accessToken: 'live.jwt.sig', expiresAt: 9_000_000_000_000 } }
+                }
+            }
+        })
+    );
+    const production = (await loadConfigFile(file)).profiles.production!;
+    assert.equal(production.logins?.[ACME_LOGIN]?.accessToken, 'live.jwt.sig');
+    assert.deepEqual(
+        production.retiredLogins?.map(login => [login.accessToken, login.renewalKey]),
+        [['old.jwt.sig', RENEWAL_KEY]]
+    );
+    assert.equal(production.activeLogin, ACME_LOGIN);
+});
+
+test('a url: profile with a different ZynoAuth stays separate and is selected by its own URL', async () => {
+    const { file, env } = await configFile();
+    await writeFile(
+        file,
+        JSON.stringify({
+            version: 3,
+            profiles: {
+                production: { authApiUrl: 'https://auth.example.test', apiKey: 'prod-key' },
+                'url:https://api.zyno.app/hosting': {
+                    authApiUrl: 'https://api.zyno.app/auth',
+                    logins: { [ACME_LOGIN]: tokenLogin('00000000-0000-0000-0000-0000000000a1', 'gw.jwt.sig') },
+                    activeLogin: ACME_LOGIN
+                }
+            }
+        })
+    );
+    const { profiles } = await loadConfigFile(file);
+    assert.deepEqual(Object.keys(profiles).sort(), ['production', 'url:https://api.zyno.app/hosting']);
+    assert.equal(profiles.production?.authApiUrl, 'https://auth.example.test');
+    assert.equal(selectProfile({ apiUrl: 'https://api.zyno.app/hosting' }, env, Object.keys(profiles)).key, 'url:https://api.zyno.app/hosting');
+    assert.equal(selectProfile({ environment: 'production' }, env, Object.keys(profiles)).key, 'production');
+    const resolved = await resolveConfig({ apiUrl: 'https://api.zyno.app/hosting' }, env);
+    assert.equal(resolved.login?.id, ACME_LOGIN);
+    assert.equal(resolved.authApiUrl, 'https://api.zyno.app/auth');
+    assert.equal(apiKeyOf(await resolveConfig({ environment: 'production' }, env)), 'prod-key');
+    const hint = missingCredentialError('alpha', { version: 3, profiles });
+    assert.match(hint.message, /--environment production|--api-url https:\/\/api\.zyno\.app\/hosting/);
+});
+
+test('two pending sign-ins of one kind are never merged into one slot', async () => {
+    const { file } = await configFile();
+    const request = (code: string) => ({
+        requestCode: code.repeat(32),
+        userCode: 'ABCD-EFGH',
+        verificationUri: 'https://zyno.app/cli/key',
+        expiresAt: Date.now() + 600_000,
+        interval: 5,
+        authApiUrl: 'https://api.zyno.app/auth',
+        delivery: 'poll',
+        siteId: 's',
+        siteName: 'site',
+        environments: ['production'],
+        handoff: { kind: 'manual' },
+        deliveryUncertain: true
+    });
+    await writeFile(
+        file,
+        JSON.stringify({
+            version: 3,
+            profiles: {
+                production: { pendingKeyRequest: request('a') },
+                'url:https://hosting.api.zyno.app': { pendingKeyRequest: request('b') }
+            }
+        })
+    );
+    const { profiles } = await loadConfigFile(file);
+    assert.equal(profiles.production?.pendingKeyRequest?.requestCode, 'a'.repeat(32));
+    assert.equal(profiles['url:https://hosting.api.zyno.app']?.pendingKeyRequest?.requestCode, 'b'.repeat(32));
+    assert.equal(profiles['url:https://hosting.api.zyno.app']?.pendingKeyRequest?.deliveryUncertain, true);
+});
+
+test('a kept-apart url: profile uses its own stored Auth URL when selected by --api-url, and login keeps it apart', async () => {
+    const { file, env } = await configFile();
+    const key = 'url:https://api.zyno.app/hosting';
+    await writeFile(
+        file,
+        JSON.stringify({
+            version: 3,
+            profiles: {
+                production: { authApiUrl: 'https://auth.example.test', apiKey: 'prod-key' },
+                [key]: {
+                    authApiUrl: 'https://auth.custom.test',
+                    suiteApiUrl: 'https://suite.custom.test',
+                    logins: { [ACME_LOGIN]: tokenLogin('00000000-0000-0000-0000-0000000000a1', 'gw.jwt.sig') },
+                    activeLogin: ACME_LOGIN
+                }
+            }
+        })
+    );
+    const gateway = 'https://api.zyno.app/hosting';
+    const byFlag = await resolveConfig({ apiUrl: gateway }, env);
+    assert.equal(byFlag.authApiUrl, 'https://auth.custom.test');
+    assert.equal(byFlag.suiteApiUrl, 'https://suite.custom.test');
+    const byVariable = await resolveConfig({}, { ...env, ZYNOHOSTING_API_URL: gateway });
+    assert.equal(byVariable.authApiUrl, 'https://auth.custom.test');
+    // An explicit flag still wins over what the profile stored.
+    assert.equal((await resolveConfig({ apiUrl: gateway, authApiUrl: 'https://auth.flag.test' }, env)).authApiUrl, 'https://auth.flag.test');
+
+    await saveKey(file, env, 'new-key', { apiUrl: gateway });
+    const { profiles } = await loadConfigFile(file);
+    assert.deepEqual(Object.keys(profiles).sort(), ['production', key]);
+    assert.equal(profiles[key]?.authApiUrl, 'https://auth.custom.test');
+    assert.equal(profiles[key]?.suiteApiUrl, 'https://suite.custom.test');
+    assert.equal(profiles[key]?.apiKey, 'new-key');
+    assert.equal(profiles.production?.authApiUrl, 'https://auth.example.test');
+});

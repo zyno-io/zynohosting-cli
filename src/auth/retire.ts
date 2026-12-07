@@ -58,7 +58,7 @@ export async function retireDisplacedLogins(
     const profile = (await loadConfigFile(location, { lenientLegacy: true })).profiles[profileKey];
     const displaced = profile?.retiredLogins;
     if (!profile || !displaced?.length) return;
-    const authApiUrl = resolveAuthApiUrl(undefined, profile, selectionForKey(profileKey, profile).apiUrl, {});
+    const authApiUrl = resolveAuthApiUrl(undefined, profile, selectionForKey(profileKey, profile).apiUrl, {}, undefined, false, profileKey);
     for (const login of displaced) await retireLogin(login, { ...dependencies, authApiUrl });
     await mutateProfile(
         profileKey,

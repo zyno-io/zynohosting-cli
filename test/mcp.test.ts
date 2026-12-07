@@ -560,7 +560,7 @@ test('a changed permission request supersedes the in-flight browser flow and can
     const hosting = await createHostingMcpServer({
         roots: await AllowedLocalRoots.create([root]),
         version: '1.0.0',
-        apiUrl: 'https://hosting.api-alpha.zyno.dev',
+        apiUrl: 'https://api-alpha.zyno.dev/hosting',
         env: { ZYNOHOSTING_CONFIG: configFile, ZYNOHOSTING_LOGIN_URL: 'https://login.example.test/cli/login' },
         loginDependencies: { openUrl: async () => {} }
     });

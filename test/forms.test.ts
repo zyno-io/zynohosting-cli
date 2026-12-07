@@ -102,7 +102,7 @@ test('normalizes exact web origins and rejects paths, credentials, and non-web s
 });
 
 test('builds live endpoints and alias-keyed examples without credentials', () => {
-    const integration = buildFormIntegration(detailedForm(), 'https://suite.api.zyno.app');
+    const integration = buildFormIntegration(detailedForm(), 'https://api.zyno.app');
     const summary = integration.form as Record<string, unknown>;
     assert.equal(Object.hasOwn(summary, 'activeDefinition'), false);
     assert.equal(Object.hasOwn(summary, 'draftDefinition'), false);
@@ -112,9 +112,9 @@ test('builds live endpoints and alias-keyed examples without credentials', () =>
     assert.deepEqual(endpoints, {
         direct: 'https://zyno.app/f/acme/contact-us',
         iframe: '<iframe src="https://zyno.app/f/acme/contact-us" title="Contact us" style="width:100%;min-height:720px;border:0" loading="lazy"></iframe>',
-        definition: `https://suite.api.zyno.app/public/forms/acme/${FORM_ID}?definitionId=${DEFINITION_ID}`,
-        currentDefinition: `https://suite.api.zyno.app/public/forms/acme/${FORM_ID}`,
-        submission: `https://suite.api.zyno.app/public/forms/acme/${FORM_ID}/${DEFINITION_ID}/submissions`
+        definition: `https://api.zyno.app/forms/published/acme/${FORM_ID}?definitionId=${DEFINITION_ID}`,
+        currentDefinition: `https://api.zyno.app/forms/published/acme/${FORM_ID}`,
+        submission: `https://api.zyno.app/forms/published/acme/${FORM_ID}/${DEFINITION_ID}/submissions`
     });
     // The generated listener must be selective: any framed page can post a message, and one host page
     // may embed several forms.
@@ -169,7 +169,7 @@ test('builds live endpoints and alias-keyed examples without credentials', () =>
     assert.equal(submitters.capScript, undefined);
     const jsonScript = submitters.jsonScript!;
     assert.match(jsonScript, /method: 'POST', headers: \{ 'Content-Type': 'application\/json' \}/);
-    assert.match(jsonScript, new RegExp(`fetch\\("https://suite\\.api\\.zyno\\.app/public/forms/acme/${FORM_ID}/${DEFINITION_ID}/submissions"`));
+    assert.match(jsonScript, new RegExp(`fetch\\("https://api\\.zyno\\.app/forms/published/acme/${FORM_ID}/${DEFINITION_ID}/submissions"`));
     assert.match(jsonScript, /JSON\.stringify\(\{ responses \}\)/);
     assert.match(jsonScript, /result\.error \|\| /);
     assert.match(jsonScript, /\(\(\) => \{/);
@@ -183,7 +183,7 @@ test('describes and prefills hidden URL-parameter fields in generated integratio
     form.activeDefinition!.content.fieldIdsByAlias!.campaign = hiddenId;
     form.activeDefinition!.content.pages[0]!.fields.push({ id: hiddenId, alias: 'campaign', type: 'hidden', label: 'Campaign' });
 
-    const integration = buildFormIntegration(form, 'https://suite.api.zyno.app');
+    const integration = buildFormIntegration(form, 'https://api.zyno.app');
     const submission = integration.submission as {
         fieldsByAlias: Record<string, Record<string, unknown>>;
         examples: { json: { responses: Record<string, unknown> }; html: string };
@@ -211,7 +211,7 @@ test('rejects a malformed hidden field without its URL parameter alias', () => {
     const form = detailedForm();
     form.activeDefinition!.content.pages[0]!.fields = [{ id: '99999999-9999-4999-8999-999999999999', type: 'hidden', label: 'Campaign' }];
     form.activeDefinition!.content.fieldIdsByAlias = {};
-    assert.throws(() => buildFormIntegration(form, 'https://suite.api.zyno.app'), /hidden field .*required URL parameter name/);
+    assert.throws(() => buildFormIntegration(form, 'https://api.zyno.app'), /hidden field .*required URL parameter name/);
 });
 
 function protectedForm(mode: 'interactive' | 'invisible'): DetailedForm {
@@ -227,7 +227,7 @@ function protectedForm(mode: 'interactive' | 'invisible'): DetailedForm {
 }
 
 test('adds Cap.js widget and programmatic JSON guidance only when bot protection is enabled', () => {
-    const interactive = buildFormIntegration(protectedForm('interactive'), 'https://suite.api.zyno.app');
+    const interactive = buildFormIntegration(protectedForm('interactive'), 'https://api.zyno.app');
     const interactiveExamples = (interactive.submission as { examples: { html: string; capScript: string } }).examples;
     assert.match(interactiveExamples.html, /cap-widget@0\.1\.56/);
     assert.match(interactiveExamples.html, /<cap-widget required data-cap-api-endpoint=/);
@@ -239,7 +239,7 @@ test('adds Cap.js widget and programmatic JSON guidance only when bot protection
     assert.match(interactiveExamples.capScript, /capToken/);
     assert.deepEqual(interactive.warnings, [], 'an interactive widget posts its own hidden proof, so the markup stands alone');
 
-    const invisible = buildFormIntegration(protectedForm('invisible'), 'https://suite.api.zyno.app');
+    const invisible = buildFormIntegration(protectedForm('invisible'), 'https://api.zyno.app');
     const invisibleExamples = (invisible.submission as { examples: { html: string; capScript: string } }).examples;
     assert.doesNotMatch(invisibleExamples.html, /<cap-widget/);
     assert.match(invisibleExamples.html, /^<!-- Invisible bot protection: the capScript example submits this form/);
@@ -278,14 +278,14 @@ test('builds prototype-safe response objects for invisible protected forms', () 
         { id: contactId, alias: 'toString', type: 'contact', fields: { firstName: true, email: true } }
     ];
 
-    const script = (buildFormIntegration(form, 'https://suite.api.zyno.app').submission as { examples: { capScript: string } }).examples.capScript;
+    const script = (buildFormIntegration(form, 'https://api.zyno.app').submission as { examples: { capScript: string } }).examples.capScript;
     assert.match(script, /const responses = Object\.create\(null\);/);
     assert.match(script, /if \(!Object\.hasOwn\(node, part\)\) node\[part\] =/);
     assert.doesNotMatch(script, /node = node\[part\] \?\?=/);
 });
 
 test('keeps a solved proof usable when the API rejects the responses rather than the verification', () => {
-    const interactive = buildFormIntegration(protectedForm('interactive'), 'https://suite.api.zyno.app');
+    const interactive = buildFormIntegration(protectedForm('interactive'), 'https://api.zyno.app');
     const capScript = (interactive.submission as { examples: { capScript: string } }).examples.capScript;
 
     // The Suite validates fields before it consumes the proof, so only a spent or stale proof is reset.
@@ -308,7 +308,7 @@ test('submits a boolean answer for questions a tickbox cannot express', () => {
         { id: fid(3), type: 'checkbox', label: 'Do you consent?', format: 'yesno' },
         { id: fid(4), type: 'checkbox', label: 'I agree' }
     ];
-    const html = (buildFormIntegration(form, 'https://suite.api.zyno.app').submission as { examples: { html: string } }).examples.html;
+    const html = (buildFormIntegration(form, 'https://api.zyno.app').submission as { examples: { html: string } }).examples.html;
 
     // The stored value always means "opted out", whichever way the question is worded, and an untouched
     // question is itself an answer — so the renderer's seeded default is preselected rather than omitted.
@@ -347,7 +347,7 @@ test('describes repeatable-section aliases as arrays in generated integration ex
         ]
     });
 
-    const integration = buildFormIntegration(form, 'https://suite.api.zyno.app');
+    const integration = buildFormIntegration(form, 'https://api.zyno.app');
     const submission = integration.submission as {
         fieldsByAlias: Record<string, Record<string, unknown>>;
         examples: { json: { responses: Record<string, unknown> }; urlencodedFields: Record<string, string>; html: string };
@@ -367,7 +367,7 @@ test('falls back to a field UUID when a legacy alias is unsafe for bracket notat
     ]);
     form.activeDefinition!.content.pages[0]!.fields.push({ id: fieldId, alias: '__proto__', type: 'text', label: 'Legacy field' });
 
-    const integration = buildFormIntegration(form, 'https://suite.api.zyno.app');
+    const integration = buildFormIntegration(form, 'https://api.zyno.app');
     const submission = integration.submission as {
         fieldsByAlias: Record<string, { submissionKey: string }>;
         examples: { json: { responses: Record<string, unknown> }; html: string };

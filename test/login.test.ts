@@ -14,9 +14,9 @@ import { startLoopbackLogin } from '../src/login/loopback.js';
 // The browser flow is what these tests exercise; a headless CI machine would otherwise pick the device flow.
 process.env.DISPLAY ||= ':0';
 
-const API_URL = 'https://hosting.api-alpha.zyno.dev';
-const SUITE_API_URL = 'https://suite.api-alpha.zyno.dev';
-const AUTH_API_URL = 'https://auth.api-alpha.zyno.dev';
+const API_URL = 'https://api-alpha.zyno.dev/hosting';
+const SUITE_API_URL = 'https://api-alpha.zyno.dev';
+const AUTH_API_URL = 'https://api-alpha.zyno.dev/auth';
 const LOGIN_URL = 'https://zyno.dev/cli/login';
 const TENANT_ID = '00000000-0000-0000-0000-000000000024';
 const JWT = 'header.payload.signature';
@@ -204,6 +204,7 @@ test('browser reports failure and preserves config when a renewal credential can
     const root = await mkdtemp(join(tmpdir(), 'hosting-cli-renewable-failure-'));
     const file = join(root, 'config.json');
     await updateProfile('alpha', { apiUrl: API_URL, apiKey: 'existing-key' }, file);
+    const revoked: string[] = [];
     let callbackStatus = 0;
 
     await assert.rejects(
@@ -212,6 +213,13 @@ test('browser reports failure and preserves config when a renewal credential can
             {
                 configFile: file,
                 write: () => {},
+                // The failed login revokes the credential it just received; that must go to a stub, never the real ZynoAuth.
+                scopedTokenClient: authApiUrl =>
+                    ({
+                        async revoke() {
+                            revoked.push(authApiUrl);
+                        }
+                    }) as never,
                 renewalTokenStore: {
                     async get() {
                         return undefined;
@@ -245,6 +253,7 @@ test('browser reports failure and preserves config when a renewal credential can
         /credential store unavailable/
     );
 
+    assert.deepEqual(revoked, [AUTH_API_URL]);
     assert.equal(callbackStatus, 500);
     assert.deepEqual(await loadStoredConfig(file, 'alpha'), { apiUrl: API_URL, apiKey: 'existing-key' });
 });
@@ -573,7 +582,7 @@ test('an explicit SPA login URL works with a custom Hosting API hostname', () =>
 });
 
 test('resolves environment API defaults while preserving explicit and saved URLs', () => {
-    assert.equal(resolveApiUrl(undefined, {}), 'https://hosting.api.zyno.app');
+    assert.equal(resolveApiUrl(undefined, {}), 'https://api.zyno.app/hosting');
     assert.equal(resolveApiUrl(undefined, { ZYNOHOSTING_ENVIRONMENT: 'alpha' }), API_URL);
     assert.equal(resolveApiUrl(undefined, { ZYNOHOSTING_ENVIRONMENT: 'dev' }), 'http://localhost:39840');
     assert.equal(resolveApiUrl('https://hosting.example.com', {}), 'https://hosting.example.com');
@@ -583,7 +592,7 @@ test('resolves environment API defaults while preserving explicit and saved URLs
 });
 
 test('resolves matching Suite API defaults and honors explicit, environment, and saved overrides', () => {
-    assert.equal(resolveSuiteApiUrl(undefined, {}, 'https://hosting.api.zyno.app', {}), 'https://suite.api.zyno.app');
+    assert.equal(resolveSuiteApiUrl(undefined, {}, 'https://api.zyno.app/hosting', {}), 'https://api.zyno.app');
     assert.equal(resolveSuiteApiUrl(undefined, {}, API_URL, {}), SUITE_API_URL);
     assert.equal(resolveSuiteApiUrl(undefined, {}, 'http://localhost:39840', {}), 'http://localhost:39874');
     assert.equal(
@@ -607,7 +616,7 @@ test('resolves matching Suite API defaults and honors explicit, environment, and
 });
 
 test('resolves matching Auth API defaults and honors explicit, environment, and saved overrides', () => {
-    assert.equal(resolveAuthApiUrl(undefined, {}, 'https://hosting.api.zyno.app', {}), 'https://auth.api.zyno.app');
+    assert.equal(resolveAuthApiUrl(undefined, {}, 'https://api.zyno.app/hosting', {}), 'https://api.zyno.app/auth');
     assert.equal(resolveAuthApiUrl(undefined, {}, API_URL, {}), AUTH_API_URL);
     assert.equal(resolveAuthApiUrl(undefined, {}, 'http://localhost:39840', {}), 'http://localhost:39827');
     assert.equal(
@@ -626,8 +635,13 @@ test('resolves matching Auth API defaults and honors explicit, environment, and 
 });
 
 test('resolves each environment SPA login page', () => {
-    assert.equal(resolveLoginPageUrl(undefined, 'https://hosting.api.zyno.app'), 'https://zyno.app/cli/login');
+    assert.equal(resolveLoginPageUrl(undefined, 'https://api.zyno.app/hosting'), 'https://zyno.app/cli/login');
     assert.equal(resolveLoginPageUrl(undefined, API_URL), LOGIN_URL);
+    assert.equal(resolveLoginPageUrl(undefined, 'https://api.zyno.app/hosting'), 'https://zyno.app/cli/login');
+    assert.equal(resolveLoginPageUrl(undefined, 'https://api.zyno.app/hosting/'), 'https://zyno.app/cli/login');
+    assert.equal(resolveLoginPageUrl(undefined, 'https://api-alpha.zyno.dev/hosting'), LOGIN_URL);
+    assert.equal(resolveLoginPageUrl(undefined, 'https://hosting.api-alpha.zyno.dev'), LOGIN_URL);
+    assert.throws(() => resolveLoginPageUrl(undefined, 'https://api.zyno.app/other'), /not configured/);
     assert.equal(resolveLoginPageUrl(undefined, 'http://localhost:39840'), 'http://localhost:5173/cli/login');
 });
 
