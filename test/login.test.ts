@@ -204,6 +204,7 @@ test('browser reports failure and preserves config when a renewal credential can
     const root = await mkdtemp(join(tmpdir(), 'hosting-cli-renewable-failure-'));
     const file = join(root, 'config.json');
     await updateProfile('alpha', { apiUrl: API_URL, apiKey: 'existing-key' }, file);
+    const revoked: string[] = [];
     let callbackStatus = 0;
 
     await assert.rejects(
@@ -212,6 +213,13 @@ test('browser reports failure and preserves config when a renewal credential can
             {
                 configFile: file,
                 write: () => {},
+                // The failed login revokes the credential it just received; that must go to a stub, never the real ZynoAuth.
+                scopedTokenClient: authApiUrl =>
+                    ({
+                        async revoke() {
+                            revoked.push(authApiUrl);
+                        }
+                    }) as never,
                 renewalTokenStore: {
                     async get() {
                         return undefined;
@@ -245,6 +253,7 @@ test('browser reports failure and preserves config when a renewal credential can
         /credential store unavailable/
     );
 
+    assert.deepEqual(revoked, [AUTH_API_URL]);
     assert.equal(callbackStatus, 500);
     assert.deepEqual(await loadStoredConfig(file, 'alpha'), { apiUrl: API_URL, apiKey: 'existing-key' });
 });
