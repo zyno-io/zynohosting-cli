@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import type { HostingEnvironment } from './config.js';
 
 import { configureUserAgent } from './api/user-agent.js';
+import { queryDatabase, schemaDatabase } from './commands/database.js';
 import { deploySite, DeploySiteOptions } from './commands/deploy-site.js';
 import { createDeployToken, DeployTokenCreateOptions, listDeployTokens, revokeDeployToken } from './commands/deploy-tokens.js';
 import { downloadSite, DownloadSiteOptions } from './commands/download-site.js';
@@ -285,6 +286,33 @@ export function createProgram(): Command {
         .option('--json', 'emit JSON')
         .action(async (keyId: string | undefined, commandOptions: { self?: boolean; json?: boolean; environment?: HostingEnvironment }) => {
             await revokeDeployToken(keyId, { ...commandContext(program, commandOptions), ...(commandOptions.self ? { self: true } : {}) });
+        });
+
+    const database = program.command('db').description('inspect and query a hosted site\u2019s database (read-only)');
+    database
+        .command('schema')
+        .description('list a site\u2019s tables, or describe one table')
+        .argument('<site>', 'site ID or hostname')
+        .argument('[table]', 'table to describe; omit to list all tables')
+        .option('--json', 'emit JSON')
+        .addOption(new Option('--timeout <seconds>', 'request timeout').argParser(positiveInteger).default(60))
+        .action(async (siteRef: string, tableName: string | undefined, commandOptions: { json?: boolean; timeout: number }) => {
+            await schemaDatabase(siteRef, tableName, { ...commandContext(program, commandOptions), timeoutSeconds: commandOptions.timeout });
+        });
+    database
+        .command('query')
+        .description('run one read-only SQL statement (SELECT, WITH, SHOW, DESCRIBE, EXPLAIN, TABLE, VALUES)')
+        .argument('<site>', 'site ID or hostname')
+        .argument('<sql>', 'the SQL statement')
+        .addOption(new Option('--max-rows <count>', 'most rows to return (1-1000)').argParser(positiveInteger))
+        .addOption(new Option('--timeout <seconds>', 'time the query may run (0.1-30)').argParser(positiveNumber))
+        .option('--json', 'emit JSON')
+        .action(async (siteRef: string, sql: string, commandOptions: { maxRows?: number; timeout?: number; json?: boolean }) => {
+            await queryDatabase(siteRef, sql, {
+                ...commandContext(program, commandOptions),
+                ...(commandOptions.maxRows !== undefined ? { maxRows: commandOptions.maxRows } : {}),
+                ...(commandOptions.timeout !== undefined ? { queryTimeoutSeconds: commandOptions.timeout } : {})
+            });
         });
 
     const files = program.command('files').description('list, search, download, upload, and delete individual files');
@@ -649,6 +677,12 @@ function collect(value: string, previous: string[]): string[] {
 function nonNegativeInteger(value: string): number {
     const result = Number(value);
     if (!Number.isSafeInteger(result) || result < 0) throw new Error(`Expected a non-negative integer, received ${value}`);
+    return result;
+}
+
+function positiveNumber(value: string): number {
+    const result = Number(value);
+    if (!Number.isFinite(result) || result <= 0) throw new Error(`Expected a positive number, received ${value}`);
     return result;
 }
 

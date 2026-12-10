@@ -49,6 +49,7 @@ export default defineConfig({
                     items: [
                         { text: 'Sites', link: '/cli/sites' },
                         { text: 'Individual files', link: '/cli/files' },
+                        { text: 'Database', link: '/cli/database' },
                         { text: 'Full deployments', link: '/cli/deploy' },
                         { text: 'Deploy tokens for CI', link: '/cli/deploy-tokens' },
                         { text: 'Complete downloads', link: '/cli/download' },

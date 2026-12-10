@@ -95,6 +95,8 @@ const tools = [
     { name: 'search_files', description: 'Search the contents of a site’s files' },
     { name: 'read_file', description: 'Read lines of one remote text file' },
     { name: 'get_file', description: 'Download one remote file' },
+    { name: 'db_schema', description: 'List a site’s database tables or describe one table' },
+    { name: 'db_query', description: 'Run a read-only SQL query on a site’s database' },
     { name: 'put_file', description: 'Upload one local file' },
     { name: 'delete_file', description: 'Delete one remote file' },
     { name: 'plan_deploy', description: 'Plan a production or preview deployment for review' },

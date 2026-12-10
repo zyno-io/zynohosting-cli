@@ -185,6 +185,74 @@ export const FILE_SEARCH_LIMITS = {
 // make the CLI hold arbitrary amounts of memory or flood a terminal.
 const SEARCH_RESPONSE_LIMITS = { results: 5000, text: 64 * 1024, path: 4096, warnings: 50, warningLength: 1000, context: 10 } as const;
 
+export interface DatabaseSession {
+    sessionId: string;
+    endpoint: string;
+    accessToken: string;
+    /** When the token stops working; ask for the session again to get a new one. */
+    expiresAt: string;
+    /** When the session and its temporary database user are dropped. */
+    sessionExpiresAt: string;
+    database: { name: string };
+}
+
+export const DATABASE_QUERY_LIMITS = {
+    sqlBytes: 64 * 1024,
+    defaultMaxRows: 200,
+    maxRows: 1000,
+    defaultTimeoutMs: 10_000,
+    minTimeoutMs: 100,
+    maxTimeoutMs: 30_000
+} as const;
+
+export interface DatabaseQueryRequest {
+    sql: string;
+    maxRows?: number;
+    timeoutMs?: number;
+}
+
+export type DatabaseCell =
+    | null
+    | string
+    | number
+    | boolean
+    | { $truncated: true; text: string; bytes: number }
+    | { $base64: string; bytes: number; truncated?: true };
+
+export interface DatabaseQueryResult {
+    columns: Array<{ name: string; type: string }>;
+    rows: DatabaseCell[][];
+    rowCount: number;
+    truncated: boolean;
+    truncatedReason?: 'max_rows' | 'max_bytes';
+    elapsedMs: number;
+}
+
+export interface DatabaseSchemaTable {
+    name: string;
+    type: string;
+    engine: string | null;
+    estimatedRows: number | null;
+    dataBytes: number | null;
+    indexBytes: number | null;
+    collation: string | null;
+    comment: string;
+}
+
+export interface DatabaseSchemaTables {
+    tables: DatabaseSchemaTable[];
+    truncated: boolean;
+}
+
+export interface DatabaseSchemaTableDetail {
+    table: string;
+    columns: Array<{ name: string; type: string; nullable: boolean; default: string | null; key: string; extra: string; comment: string }>;
+    indexes: Array<{ name: string; columns: string[]; unique: boolean }>;
+}
+
+// Bounds on what an agent may return, independent of the request.
+const DATABASE_RESPONSE_LIMITS = { columns: 1000, rows: 1000, cell: 16 * 1024, name: 1024, tables: 5000, indexColumns: 256 } as const;
+
 export interface DeploymentLimits {
     maxFiles: number;
     maxPathBytes: number;
@@ -598,6 +666,142 @@ function boundedText(value: unknown, field: string, maxLength: number, allowEmpt
     if (typeof value !== 'string' || (!allowEmpty && !value) || value.length > maxLength)
         throw new CliError(`Invalid ${field}`, 5, 'invalid_agent_response');
     return value;
+}
+
+export function parseDatabaseSession(value: unknown): DatabaseSession {
+    const object = record(value, 'database session');
+    const database = record(object.database, 'database');
+    return {
+        sessionId: uuid(object.sessionId, 'sessionId'),
+        endpoint: safeEndpoint(object.endpoint, 'endpoint'),
+        accessToken: string(object.accessToken, 'accessToken'),
+        expiresAt: isoDate(object.expiresAt, 'expiresAt'),
+        sessionExpiresAt: isoDate(object.sessionExpiresAt, 'sessionExpiresAt'),
+        database: { name: string(database.name, 'database.name') }
+    };
+}
+
+export function parseDatabaseQueryResult(value: unknown): DatabaseQueryResult {
+    const object = record(value, 'database query result');
+    const rawColumns = array(object.columns, 'columns');
+    if (rawColumns.length > DATABASE_RESPONSE_LIMITS.columns) throw new CliError('Invalid columns', 5, 'invalid_agent_response');
+    const columns = rawColumns.map((item, index) => {
+        const column = record(item, `columns[${index}]`);
+        return {
+            name: boundedText(column.name, `columns[${index}].name`, DATABASE_RESPONSE_LIMITS.name, true),
+            type: boundedText(column.type, `columns[${index}].type`, 64, true)
+        };
+    });
+    const rawRows = array(object.rows, 'rows');
+    if (rawRows.length > DATABASE_RESPONSE_LIMITS.rows) throw new CliError('Invalid rows', 5, 'invalid_agent_response');
+    const rows = rawRows.map((row, rowIndex) => {
+        const cells = array(row, `rows[${rowIndex}]`);
+        if (cells.length !== columns.length) throw new CliError(`Invalid rows[${rowIndex}]`, 5, 'invalid_agent_response');
+        return cells.map((cell, cellIndex) => databaseCell(cell, `rows[${rowIndex}][${cellIndex}]`));
+    });
+    const rowCount = nonNegativeInteger(object.rowCount, 'rowCount');
+    if (rowCount !== rows.length) throw new CliError('Invalid rowCount', 5, 'invalid_agent_response');
+    const result: DatabaseQueryResult = {
+        columns,
+        rows,
+        rowCount,
+        truncated: boolean(object.truncated, 'truncated'),
+        elapsedMs: nonNegativeInteger(object.elapsedMs, 'elapsedMs')
+    };
+    if (object.truncatedReason !== undefined) {
+        if (object.truncatedReason !== 'max_rows' && object.truncatedReason !== 'max_bytes') {
+            throw new CliError('Invalid truncatedReason', 5, 'invalid_agent_response');
+        }
+        result.truncatedReason = object.truncatedReason;
+    }
+    return result;
+}
+
+function databaseCell(value: unknown, field: string): DatabaseCell {
+    if (value === null || typeof value === 'boolean') return value;
+    if (typeof value === 'number') {
+        if (!Number.isFinite(value)) throw new CliError(`Invalid ${field}`, 5, 'invalid_agent_response');
+        return value;
+    }
+    if (typeof value === 'string') return boundedText(value, field, DATABASE_RESPONSE_LIMITS.cell, true);
+    const object = record(value, field);
+    if (object.$truncated === true) {
+        return {
+            $truncated: true,
+            text: boundedText(object.text, `${field}.text`, DATABASE_RESPONSE_LIMITS.cell, true),
+            bytes: nonNegativeInteger(object.bytes, `${field}.bytes`)
+        };
+    }
+    if (typeof object.$base64 === 'string') {
+        const base64 = boundedText(object.$base64, `${field}.$base64`, DATABASE_RESPONSE_LIMITS.cell, true);
+        if (!/^[A-Za-z0-9+/]*={0,2}$/.test(base64)) throw new CliError(`Invalid ${field}.$base64`, 5, 'invalid_agent_response');
+        return {
+            $base64: base64,
+            bytes: nonNegativeInteger(object.bytes, `${field}.bytes`),
+            ...(object.truncated === true ? { truncated: true as const } : {})
+        };
+    }
+    throw new CliError(`Invalid ${field}`, 5, 'invalid_agent_response');
+}
+
+export function parseDatabaseSchema(value: unknown): DatabaseSchemaTables | DatabaseSchemaTableDetail {
+    const object = record(value, 'database schema');
+    const text = (item: unknown, field: string) => boundedText(item, field, DATABASE_RESPONSE_LIMITS.cell, true);
+    const nullableText = (item: unknown, field: string) => (item === null ? null : text(item, field));
+    const nullableCount = (item: unknown, field: string) => (item === null ? null : nonNegativeInteger(item, field));
+    if (object.tables !== undefined) {
+        const rawTables = array(object.tables, 'tables');
+        if (rawTables.length > DATABASE_RESPONSE_LIMITS.tables) throw new CliError('Invalid tables', 5, 'invalid_agent_response');
+        return {
+            tables: rawTables.map((item, index) => {
+                const table = record(item, `tables[${index}]`);
+                const field = (name: string) => `tables[${index}].${name}`;
+                return {
+                    name: text(table.name, field('name')),
+                    type: text(table.type, field('type')),
+                    engine: nullableText(table.engine, field('engine')),
+                    estimatedRows: nullableCount(table.estimatedRows, field('estimatedRows')),
+                    dataBytes: nullableCount(table.dataBytes, field('dataBytes')),
+                    indexBytes: nullableCount(table.indexBytes, field('indexBytes')),
+                    collation: nullableText(table.collation, field('collation')),
+                    comment: text(table.comment, field('comment'))
+                };
+            }),
+            truncated: boolean(object.truncated, 'truncated')
+        };
+    }
+    const rawColumns = array(object.columns, 'columns');
+    const rawIndexes = array(object.indexes, 'indexes');
+    if (rawColumns.length > DATABASE_RESPONSE_LIMITS.columns || rawIndexes.length > DATABASE_RESPONSE_LIMITS.columns) {
+        throw new CliError('Invalid table description', 5, 'invalid_agent_response');
+    }
+    return {
+        table: text(object.table, 'table'),
+        columns: rawColumns.map((item, index) => {
+            const column = record(item, `columns[${index}]`);
+            const field = (name: string) => `columns[${index}].${name}`;
+            return {
+                name: text(column.name, field('name')),
+                type: text(column.type, field('type')),
+                nullable: boolean(column.nullable, field('nullable')),
+                default: nullableText(column.default, field('default')),
+                key: text(column.key, field('key')),
+                extra: text(column.extra, field('extra')),
+                comment: text(column.comment, field('comment'))
+            };
+        }),
+        indexes: rawIndexes.map((item, index) => {
+            const entry = record(item, `indexes[${index}]`);
+            const columns = array(entry.columns, `indexes[${index}].columns`);
+            if (columns.length > DATABASE_RESPONSE_LIMITS.indexColumns)
+                throw new CliError(`Invalid indexes[${index}].columns`, 5, 'invalid_agent_response');
+            return {
+                name: text(entry.name, `indexes[${index}].name`),
+                columns: columns.map((column, columnIndex) => text(column, `indexes[${index}].columns[${columnIndex}]`)),
+                unique: boolean(entry.unique, `indexes[${index}].unique`)
+            };
+        })
+    };
 }
 
 export function parseInventoryPlan(value: unknown, fileCount: number): InventoryPlanResponse {

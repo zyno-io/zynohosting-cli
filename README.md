@@ -97,6 +97,16 @@ zynohosting sites get 11111111-1111-4111-8111-111111111111 --json
 
 A site may be addressed by its UUID, primary hostname, vanity hostname, or authorized alias.
 
+## Database (read-only)
+
+```bash
+zynohosting db schema example.com
+zynohosting db schema example.com wp_posts
+zynohosting db query example.com "SELECT ID, post_title FROM wp_posts LIMIT 20" --max-rows 20
+```
+
+Each command opens a short-lived query session on the hosting agent and revokes it when done; no database credentials are involved. Statements must start like a read (`SELECT`, `WITH`, `SHOW`, `DESCRIBE`, `EXPLAIN`, `TABLE`, `VALUES`) and the session's database user can only read. Needs `hosting.databaseRead`.
+
 ## Individual files
 
 Remote paths are relative to the site document root. Absolute paths, `..`, control characters, backslashes, and symbolic-link traversal are rejected.
@@ -271,6 +281,8 @@ The MCP tools are:
 - `get_file`
 - `put_file`
 - `delete_file`
+- `db_schema`
+- `db_query`
 - `plan_deploy`
 - `apply_deploy`
 - `plan_promote`
@@ -300,6 +312,7 @@ The tenant credential is limited by explicit Hosting and Forms permissions:
 | `hosting.filesDelete`       | Delete individual files                                                              |
 | `hosting.deploy`            | Deploy production/preview content, promote preview, and change missing-page handling |
 | `hosting.download`          | Download the deployable snapshot                                                     |
+| `hosting.databaseRead`      | Run read-only database queries and list tables                                       |
 | `hosting.downloadSensitive` | Include protected and user-generated content                                         |
 | `hosting.analyticsRead`     | Read hosting analytics                                                               |
 | `hosting.analyticsManage`   | Change analytics configuration                                                       |

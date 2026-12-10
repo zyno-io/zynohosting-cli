@@ -9,6 +9,7 @@ export const DELEGABLE_PERMISSION_KEYS = [
     'hosting.deploy',
     'hosting.download',
     'hosting.downloadSensitive',
+    'hosting.databaseRead',
     'hosting.analyticsRead',
     'hosting.analyticsManage',
     'forms.create',
@@ -19,12 +20,13 @@ export type DelegablePermissionKey = (typeof DELEGABLE_PERMISSION_KEYS)[number];
 
 export const PERMISSION_CAPABILITIES: Record<DelegablePermissionKey, string> = {
     'hosting.sitesRead': 'list and inspect sites (required by every hosting operation)',
-    'hosting.filesRead': 'list files and read individual files',
+    'hosting.filesRead': 'list, search, and read individual files',
     'hosting.filesWrite': 'create and replace individual files',
     'hosting.filesDelete': 'delete individual files',
     'hosting.deploy': 'plan and apply production or preview deployments, promote preview to production, and change how missing pages are handled',
     'hosting.download': 'download the deployable snapshot',
     'hosting.downloadSensitive': 'include protected and user-generated content in a download',
+    'hosting.databaseRead': 'run read-only queries on the site database and list its tables',
     'hosting.analyticsRead': 'read hosting analytics',
     'hosting.analyticsManage': 'change analytics configuration',
     'forms.create': 'create and publish a basic form',

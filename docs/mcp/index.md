@@ -192,6 +192,8 @@ The server exposes thirty tools:
 - `get_file`
 - `put_file`
 - `delete_file`
+- `db_schema`
+- `db_query`
 - `plan_deploy`
 - `apply_deploy`
 - `plan_promote`
