@@ -172,7 +172,7 @@ After the user names a domain, the agent verifies it with `list_sites` or `get_s
 
 ## Available tools
 
-The server exposes twenty-three tools:
+The server exposes thirty tools:
 
 - `login`
 - `list_logins`
@@ -197,6 +197,11 @@ The server exposes twenty-three tools:
 - `plan_promote`
 - `apply_promote`
 - `set_not_found_handling`
+- `set_runtime`
+- `request_deploy_token`
+- `deploy_token_status`
+- `list_deploy_tokens`
+- `revoke_deploy_token`
 - `plan_download`
 - `apply_download`
 

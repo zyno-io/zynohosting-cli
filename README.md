@@ -276,6 +276,11 @@ The MCP tools are:
 - `plan_promote`
 - `apply_promote`
 - `set_not_found_handling`
+- `set_runtime`
+- `request_deploy_token`
+- `deploy_token_status`
+- `list_deploy_tokens`
+- `revoke_deploy_token`
 - `plan_download`
 - `apply_download`
 

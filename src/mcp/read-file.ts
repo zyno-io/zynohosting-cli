@@ -102,8 +102,10 @@ export async function readTextLines(body: ReadableStream<Uint8Array> | null, sta
                 }
             }
             if (!stop && scanned > READ_FILE_MAX_SCAN_BYTES) {
+                // A line of the requested range may still be open; return what was read of it rather than dropping it.
+                if (currentOpen && lineNumber >= startLine && lineNumber <= endLine) emit(`${current}… [line truncated at the scan limit]`);
                 truncated = true;
-                reason = 'scan_limit';
+                reason ??= 'scan_limit';
                 stop = true;
             }
         }

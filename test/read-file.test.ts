@@ -103,3 +103,16 @@ test('a long line after earlier lines stops before it, then comes back truncated
     assert.match(second.text, /^2\tz+… \[line truncated at/);
     assert.equal(second.endLine, 2);
 });
+
+test('returns the open line when the scan limit hits inside the requested range', async () => {
+    const chunk = new Uint8Array(1024 * 1024).fill(97);
+    const result = await readTextLines(stream(Array.from({ length: 36 }, () => chunk)).body, 1, 10);
+    assert.equal(result.truncated, true);
+    assert.equal(result.endLine, 1);
+    assert.match(result.text, /^1\ta+… \[line truncated/);
+    assert(Buffer.byteLength(result.text) <= READ_FILE_MAX_BYTES);
+    // Lines before the range are only counted, not returned.
+    const skipped = await readTextLines(stream(Array.from({ length: 36 }, () => chunk)).body, 5, 10);
+    assert.equal(skipped.text, '');
+    assert.equal(skipped.truncatedReason, 'scan_limit');
+});
