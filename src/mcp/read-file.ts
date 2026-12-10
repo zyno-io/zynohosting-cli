@@ -2,6 +2,8 @@ import { CliError } from '../errors.js';
 
 export const READ_FILE_DEFAULT_LINES = 400;
 export const READ_FILE_MAX_BYTES = 256 * 1024;
+/** A stalled download is abandoned after this long without a byte. */
+export const READ_FILE_IDLE_TIMEOUT_MS = 30_000;
 export const READ_FILE_BINARY_PROBE_BYTES = 8 * 1024;
 /** Bytes scanned while looking for start_line; past this the read stops instead of walking a huge file. */
 export const READ_FILE_MAX_SCAN_BYTES = 32 * 1024 * 1024;
@@ -40,15 +42,25 @@ export async function readTextLines(body: ReadableStream<Uint8Array> | null, sta
 
     const emit = (line: string): void => {
         if (lineNumber >= startLine && lineNumber <= endLine) {
-            const rendered = `${lineNumber}\t${line.endsWith('\r') ? line.slice(0, -1) : line}`;
-            const size = Buffer.byteLength(rendered) + 1;
+            const prefix = `${lineNumber}\t`;
+            const text = line.endsWith('\r') ? line.slice(0, -1) : line;
+            const size = Buffer.byteLength(prefix) + Buffer.byteLength(text) + 1;
             if (outputBytes + size > READ_FILE_MAX_BYTES) {
+                if (outputBytes === 0) {
+                    // Nothing else fits in the cap, so a line that is too long alone is returned cut short,
+                    // never dropped; otherwise the agent could not see it at all.
+                    const budget = READ_FILE_MAX_BYTES - Buffer.byteLength(prefix) - 128;
+                    const kept = truncateToBytes(text, budget);
+                    output.push(`${prefix}${kept}… [line truncated at ${Buffer.byteLength(kept)} bytes]`);
+                    outputBytes = READ_FILE_MAX_BYTES;
+                    lastReturned = lineNumber;
+                }
                 truncated = true;
                 reason = 'max_bytes';
                 stop = true;
                 return;
             }
-            output.push(rendered);
+            output.push(`${prefix}${text}`);
             outputBytes += size;
             lastReturned = lineNumber;
         }
@@ -120,4 +132,10 @@ export async function readTextLines(body: ReadableStream<Uint8Array> | null, sta
         ...(reason ? { truncatedReason: reason } : {}),
         text: output.join('\n')
     };
+}
+
+function truncateToBytes(value: string, maxBytes: number): string {
+    let result = value;
+    while (Buffer.byteLength(result) > maxBytes) result = result.slice(0, Math.max(0, Math.floor(result.length * 0.9) - 1));
+    return result;
 }

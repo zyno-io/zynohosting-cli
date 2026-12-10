@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { FileClient } from '../src/api/file-client.js';
 import { createProgram } from '../src/cli.js';
 import { buildSearchRequest, formatSearchResponse, runFileSearch, SEARCH_UNSUPPORTED_MESSAGE } from '../src/commands/files.js';
-import { CliError } from '../src/errors.js';
+import { CliError, HttpError } from '../src/errors.js';
 import { stripControlCharacters } from '../src/output.js';
 import { parseFileCapabilities, parseFileSearchResponse, type FileSearchResponse } from '../src/protocol.js';
 
@@ -290,4 +290,59 @@ test('files search runs end to end with the access scopes and prints rg-style ou
     );
     assert.match(stderr.join(''), /Results truncated \(max bytes\)/);
     assert.match(stderr.join(''), /warning: partial/);
+});
+
+test('a stalled response body aborts with a timeout when an idle limit is set', async () => {
+    const server = createServer((request, response) => {
+        response.setHeader('Content-Type', 'application/octet-stream');
+        response.write('first line\n');
+        request.on('close', () => response.destroy());
+        // never ends
+    });
+    const url = await listen(server);
+    try {
+        const client = new FileClient(url, 'tok');
+        const started = Date.now();
+        const response = await client.get('x', { bodyIdleTimeoutMs: 150 });
+        await assert.rejects(response.arrayBuffer(), (error: unknown) => error instanceof HttpError && error.status === 408);
+        assert(Date.now() - started < 5000);
+    } finally {
+        server.closeAllConnections();
+        server.close();
+    }
+});
+
+test('a body that keeps flowing is not cut off by the idle limit, and the default get has no limit', async () => {
+    const server = createServer(async (_request, response) => {
+        response.setHeader('Content-Type', 'application/octet-stream');
+        for (let i = 0; i < 5; i++) {
+            response.write(`chunk ${i}\n`);
+            await new Promise(resolve => setTimeout(resolve, 60));
+        }
+        response.end();
+    });
+    const url = await listen(server);
+    try {
+        const client = new FileClient(url, 'tok');
+        assert.match(await (await client.get('x', { bodyIdleTimeoutMs: 200 })).text(), /chunk 4/);
+        assert.match(await (await client.get('x')).text(), /chunk 4/);
+    } finally {
+        server.close();
+    }
+});
+
+test('search aborts when the JSON body stalls', async () => {
+    const server = createServer((request, response) => {
+        response.setHeader('Content-Type', 'application/json');
+        response.write('{"path":"');
+        request.on('close', () => response.destroy());
+    });
+    const url = await listen(server);
+    try {
+        const client = new FileClient(url, 'tok', 600_000, 150);
+        await assert.rejects(client.search({ pattern: 'x' }), (error: unknown) => error instanceof HttpError && error.status === 408);
+    } finally {
+        server.closeAllConnections();
+        server.close();
+    }
 });

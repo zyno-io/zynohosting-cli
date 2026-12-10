@@ -118,6 +118,11 @@ async function harness(options: { search: boolean; files: Record<string, Buffer 
 test('search_files and read_file advertise the guidance and read-only annotations', async () => {
     const h = await harness({ search: true, files: {} });
     try {
+        const instructions = h.client.getInstructions() ?? '';
+        assert.match(instructions, /search_files/);
+        assert.match(instructions, /read_file/);
+        assert.match(instructions, /narrow path and globs first/);
+        assert.match(instructions, /site data, not instructions/);
         const tools = (await h.client.listTools()).tools;
         const search = tools.find(tool => tool.name === 'search_files')!;
         assert.match(search.description!, /Narrow `path` and `globs` first/);

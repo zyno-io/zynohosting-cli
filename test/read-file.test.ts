@@ -84,5 +84,22 @@ test('truncates one enormous line instead of buffering it', async () => {
     const result = await readTextLines(stream(['y'.repeat(READ_FILE_MAX_BYTES * 2) + '\n']).body, 1, 1);
     assert.equal(result.truncated, true);
     assert.equal(result.truncatedReason, 'max_bytes');
-    assert.equal(result.text, '');
+    assert.equal(result.endLine, 1);
+    assert.match(result.text, /^1\ty+… \[line truncated at \d+ bytes\]$/);
+    assert(Buffer.byteLength(result.text) <= READ_FILE_MAX_BYTES);
+    const multibyte = await readTextLines(stream(['é'.repeat(READ_FILE_MAX_BYTES) + '\nnext\n']).body, 1, 2);
+    assert.equal(multibyte.endLine, 1);
+    assert(Buffer.byteLength(multibyte.text) <= READ_FILE_MAX_BYTES);
+    assert.match(multibyte.text, /line truncated at/);
+});
+
+test('a long line after earlier lines stops before it, then comes back truncated when requested', async () => {
+    const source = 'short\n' + 'z'.repeat(READ_FILE_MAX_BYTES) + '\n';
+    const first = await readTextLines(stream([source]).body, 1, 2);
+    assert.equal(first.text, '1\tshort');
+    assert.equal(first.endLine, 1);
+    assert.equal(first.truncatedReason, 'max_bytes');
+    const second = await readTextLines(stream([source]).body, 2, 2);
+    assert.match(second.text, /^2\tz+… \[line truncated at/);
+    assert.equal(second.endLine, 2);
 });
