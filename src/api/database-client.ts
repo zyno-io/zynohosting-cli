@@ -59,14 +59,22 @@ export class DatabaseClient {
     }
 }
 
-function detailText(error: HttpError): string {
+function detailText(error: HttpError, message: string): string {
     const details = error.details;
     if (details && typeof details === 'object' && !Array.isArray(details)) {
         const object = details as Record<string, unknown>;
-        const code = object.mysqlCode ?? object.errorCode ?? object.errno;
-        if (typeof code === 'string' || typeof code === 'number') return ` (MySQL ${code})`;
+        if (typeof object.mysqlCode === 'string' && object.mysqlCode && !message.startsWith(object.mysqlCode)) return ` (MySQL ${object.mysqlCode})`;
     }
     return '';
+}
+
+function mysqlCodeOf(error: HttpError): string | undefined {
+    const details = error.details;
+    if (details && typeof details === 'object' && !Array.isArray(details)) {
+        const code = (details as Record<string, unknown>).mysqlCode;
+        if (typeof code === 'string') return code;
+    }
+    return undefined;
 }
 
 /** Turn a hosting agent database error into a message an agent or person can act on. */
@@ -77,7 +85,7 @@ export function mapDatabaseAgentError(error: unknown): unknown {
         case 'statement_not_allowed':
             return new CliError(`Statement refused: ${message}. Database access is read-only.`, 2, 'statement_not_allowed', error.details);
         case 'query_failed':
-            return new CliError(`Query failed: ${message}${detailText(error)}`, 2, 'query_failed', error.details);
+            return new CliError(`Query failed: ${message}${detailText(error, message)}`, 2, 'query_failed', error.details);
         case 'query_busy':
             return new CliError(
                 'Another database request is already running for this site (or the hosting node is busy). Wait a moment and try again.',
@@ -90,9 +98,18 @@ export function mapDatabaseAgentError(error: unknown): unknown {
                 4,
                 'query_timeout'
             );
+        case 'invalid_table':
+            return new CliError(`Invalid table name: ${message}`, 2, 'invalid_table');
         case 'table_not_found':
             return new CliError(`Table not found: ${message}`, 2, 'table_not_found');
         default:
+    }
+    if (error.status === 502) {
+        // The session's database user is gone: it was revoked or expired on the server.
+        if (mysqlCodeOf(error) === 'ER_ACCESS_DENIED_ERROR') {
+            return new CliError('The database session was revoked or has expired. Try again to open a new session.', 3, 'database_session_expired');
+        }
+        return new CliError("Could not connect to the site's database. Try again shortly.", 4, 'database_connect_failed', error.details);
     }
     if (error.status === 504) return mapDatabaseAgentError(new HttpError(message, 504, 'query_timeout'));
     if (error.status === 401) {

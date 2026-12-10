@@ -57,7 +57,7 @@ interface Mock {
         tokens: string[];
         failSession?: { status: number; body: unknown };
         failAgent?: { status: number; body: unknown };
-        rejectFirstToken?: boolean;
+        rejectToken?: { token: string; status: number; body: unknown };
         expiresInMs: number;
     };
     close(): void;
@@ -98,8 +98,7 @@ async function mockServer(): Promise<Mock> {
             state.tokens.push(auth);
             const body = JSON.parse(await text(request));
             state.queries.push(body);
-            if (state.rejectFirstToken && auth === 'Bearer db-token-1')
-                return fail({ status: 401, body: { code: 'invalid_token', message: 'expired' } });
+            if (state.rejectToken && auth === `Bearer ${state.rejectToken.token}`) return fail(state.rejectToken);
             if (state.failAgent) return fail(state.failAgent);
             response.end(JSON.stringify(queryResult()));
         } else if (url.pathname === '/database/v1/schema' && request.method === 'GET') {
@@ -269,7 +268,10 @@ test('maps manager and agent errors to clear messages', async () => {
             [504, 'query_timeout', 'query_timeout', /time limit/],
             [401, 'invalid_token', 'database_session_expired', /expired/]
         ] as const) {
-            mock.state.failAgent = { status, body: { code, message: code === 'query_failed' ? 'Unknown column x' : 'nope', mysqlCode: 1054 } };
+            mock.state.failAgent = {
+                status,
+                body: { code, message: code === 'query_failed' ? 'Unknown column x' : 'nope', mysqlCode: 'ER_BAD_FIELD_ERROR', mysqlErrno: 1054 }
+            };
             await assert.rejects(client.query({ sql: 'SELECT x' }), (error: unknown) => {
                 assert(error instanceof CliError);
                 assert.equal(error.code, expectedCode);
@@ -277,8 +279,31 @@ test('maps manager and agent errors to clear messages', async () => {
                 return true;
             });
         }
-        mock.state.failAgent = { status: 400, body: { code: 'query_failed', message: 'Unknown column x', mysqlCode: 1054 } };
-        await assert.rejects(client.query({ sql: 'SELECT x' }), /\(MySQL 1054\)/);
+        mock.state.failAgent = {
+            status: 400,
+            body: { code: 'query_failed', message: 'Unknown column x', mysqlCode: 'ER_BAD_FIELD_ERROR', mysqlErrno: 1054 }
+        };
+        await assert.rejects(client.query({ sql: 'SELECT x' }), /Unknown column x \(MySQL ER_BAD_FIELD_ERROR\)$/);
+        mock.state.failAgent = {
+            status: 400,
+            body: { code: 'query_failed', message: 'ER_BAD_FIELD_ERROR: Unknown column x', mysqlCode: 'ER_BAD_FIELD_ERROR', mysqlErrno: 1054 }
+        };
+        await assert.rejects(client.query({ sql: 'SELECT x' }), (error: unknown) => error instanceof CliError && !error.message.includes('(MySQL'));
+        mock.state.failAgent = { status: 502, body: { code: 'database_connect_failed', message: 'connect failed', mysqlCode: 'ECONNREFUSED' } };
+        await assert.rejects(
+            client.query({ sql: 'SELECT 1' }),
+            (error: unknown) =>
+                error instanceof CliError &&
+                error.code === 'database_connect_failed' &&
+                /Could not connect to the site's database/.test(error.message)
+        );
+        mock.state.failAgent = { status: 502, body: { code: 'database_error', message: 'denied', mysqlCode: 'ER_ACCESS_DENIED_ERROR' } };
+        await assert.rejects(
+            client.query({ sql: 'SELECT 1' }),
+            (error: unknown) => error instanceof CliError && error.code === 'database_session_expired'
+        );
+        mock.state.failAgent = { status: 400, body: { code: 'invalid_table', message: 'bad name' } };
+        await assert.rejects(client.schema('x'), (error: unknown) => error instanceof CliError && error.code === 'invalid_table');
         mock.state.failAgent = { status: 404, body: { code: 'table_not_found', message: 'nope' } };
         await assert.rejects(client.schema('nope'), (error: unknown) => error instanceof CliError && error.code === 'table_not_found');
     } finally {
@@ -286,7 +311,7 @@ test('maps manager and agent errors to clear messages', async () => {
     }
 });
 
-test('db query and db schema open a session, run, and revoke it', async () => {
+test('db query and db schema open a session, run, and never revoke it', async () => {
     const mock = await mockServer();
     const out: string[] = [];
     const err: string[] = [];
@@ -305,32 +330,30 @@ test('db query and db schema open a session, run, and revoke it', async () => {
         await run('db', 'query', 'example.com', 'SELECT id FROM t', '--max-rows', '5', '--timeout', '2.5');
         assert.deepEqual(mock.state.queries[0], { sql: 'SELECT id FROM t', maxRows: 5, timeoutMs: 2500 });
         assert.equal(mock.state.tokens[0], 'Bearer db-token-1');
-        assert.equal(mock.state.revoked.length, 1);
         assert.match(out.join(''), /^id\s+title\s+blob/);
         assert.match(err.join(''), /\(3 rows/);
 
         out.length = 0;
         await run('db', 'query', 'example.com', 'SELECT 1', '--json');
         assert.equal(JSON.parse(out.join('')).rowCount, 3);
-        assert.equal(mock.state.revoked.length, 2);
 
         out.length = 0;
         await run('db', 'schema', 'example.com');
         assert.match(out.join(''), /wp_posts/);
         await run('db', 'schema', 'example.com', 'wp_posts', '--json');
         assert.deepEqual(mock.state.schemaTables, [null, 'wp_posts']);
-        assert.equal(mock.state.revoked.length, 4);
         assert.equal(mock.state.sessions, 4);
+        assert.equal(mock.state.revoked.length, 0);
+        await assert.rejects(run('db', 'schema', 'example.com', 'bad\u0001name'), /1–64 characters/);
+        await assert.rejects(run('db', 'schema', 'example.com', 'x'.repeat(65)), /1–64 characters/);
 
-        // A failing query still revokes the session.
+        // A failing query leaves the session alone too.
         mock.state.failAgent = { status: 400, body: { code: 'statement_not_allowed', message: 'only SELECT is allowed' } };
         await assert.rejects(run('db', 'query', 'example.com', 'DROP TABLE x'), /Statement refused/);
-        assert.equal(mock.state.revoked.length, 5);
 
-        // A session failure maps the manager error and leaves nothing to revoke.
+        // A session failure maps the manager error.
         mock.state.failSession = { status: 404, body: { message: 'Not Found' } };
         await assert.rejects(run('db', 'schema', 'example.com'), /not available/);
-        assert.equal(mock.state.revoked.length, 5);
         await assert.rejects(run('db', 'query', 'example.com', '   '), /empty/);
         await assert.rejects(run('db', 'query', 'example.com', 'SELECT 1', '--max-rows', '5000'), /Max rows/);
     } finally {
@@ -340,7 +363,7 @@ test('db query and db schema open a session, run, and revoke it', async () => {
     }
 });
 
-test('the session cache reuses sessions, refreshes before expiry, shares concurrent requests, and revokes on close', async () => {
+test('the session cache reuses sessions, refreshes before expiry, and shares concurrent requests', async () => {
     const mock = await mockServer();
     try {
         const manager = new ManagerClient(mock.url, { type: 'api-key', apiKey: 'secret' } as never);
@@ -355,10 +378,7 @@ test('the session cache reuses sessions, refreshes before expiry, shares concurr
         now += 2000; // inside the 60 s margin
         assert.equal((await cache.get(manager, 'example.com')).accessToken, 'db-token-2');
         assert.equal(mock.state.sessions, 2);
-        await cache.closeAll();
-        assert.deepEqual(mock.state.revoked, [SESSION_ID]);
-        await cache.closeAll();
-        assert.equal(mock.state.revoked.length, 1);
+        assert.equal(mock.state.revoked.length, 0);
     } finally {
         mock.close();
     }
@@ -393,7 +413,7 @@ async function connectMcp(mock: Mock) {
     };
 }
 
-test('db_schema and db_query describe themselves, reuse one session, retry a rejected token, and revoke on shutdown', async () => {
+test('db_schema and db_query describe themselves, reuse one session, retry a rejected token, and never revoke', async () => {
     const mock = await mockServer();
     const mcp = await connectMcp(mock);
     try {
@@ -421,13 +441,29 @@ test('db_schema and db_query describe themselves, reuse one session, retry a rej
         const detail = await mcp.call('db_schema', { site: 'example.com', table: 'wp_posts' });
         assert.equal(detail.structuredContent?.table, 'wp_posts');
         assert.equal(mock.state.sessions, 1, 'one session serves all three calls');
-        assert.equal(mock.state.revoked.length, 0);
 
-        mock.state.rejectFirstToken = true;
+        mock.state.rejectToken = { token: 'db-token-1', status: 401, body: { code: 'invalid_token', message: 'expired' } };
         const retried = await mcp.call('db_query', { site: 'example.com', sql: 'SELECT 2' });
         assert.equal(retried.isError, undefined, JSON.stringify(retried));
         assert.equal(mock.state.sessions, 2);
         assert.equal(mock.state.tokens.at(-1), 'Bearer db-token-2');
+
+        // The session's database user is gone (502 access denied): forget the session and retry once with a new one.
+        mock.state.rejectToken = {
+            token: 'db-token-2',
+            status: 502,
+            body: { code: 'database_error', message: 'denied', mysqlCode: 'ER_ACCESS_DENIED_ERROR', mysqlErrno: 1045 }
+        };
+        const denied = await mcp.call('db_query', { site: 'example.com', sql: 'SELECT 2b' });
+        assert.equal(denied.isError, undefined, JSON.stringify(denied));
+        assert.equal(mock.state.sessions, 3);
+        assert.equal(mock.state.tokens.at(-1), 'Bearer db-token-3');
+        delete mock.state.rejectToken;
+
+        const longTable = await mcp.call('db_schema', { site: 'example.com', table: 'x'.repeat(65) });
+        assert.equal(longTable.isError, true);
+        const controlTable = await mcp.call('db_schema', { site: 'example.com', table: 'a\u0001b' });
+        assert.equal(controlTable.isError, true);
 
         mock.state.failAgent = { status: 429, body: { code: 'query_busy', message: 'busy' } };
         const busy = await mcp.call('db_query', { site: 'example.com', sql: 'SELECT 3' });
@@ -440,7 +476,7 @@ test('db_schema and db_query describe themselves, reuse one session, retry a rej
     } finally {
         await mcp.close();
         await new Promise(resolve => setTimeout(resolve, 200));
-        assert.equal(mock.state.revoked.length >= 1, true, 'cached sessions are revoked when the server closes');
+        assert.equal(mock.state.revoked.length, 0, 'sessions are shared with other processes and expire on their own');
         mock.close();
     }
 });

@@ -105,7 +105,7 @@ zynohosting db schema example.com wp_posts
 zynohosting db query example.com "SELECT ID, post_title FROM wp_posts LIMIT 20" --max-rows 20
 ```
 
-Each command opens a short-lived query session on the hosting agent and revokes it when done; no database credentials are involved. Statements must start like a read (`SELECT`, `WITH`, `SHOW`, `DESCRIBE`, `EXPLAIN`, `TABLE`, `VALUES`) and the session's database user can only read. Needs `hosting.databaseRead`.
+Each command uses a short-lived query session on the hosting agent (it expires on its own within an hour); no database credentials are involved. Statements must start like a read (`SELECT`, `WITH`, `SHOW`, `DESCRIBE`, `EXPLAIN`, `TABLE`, `VALUES`) and the session's database user can only read. Needs `hosting.databaseRead`.
 
 ## Individual files
 

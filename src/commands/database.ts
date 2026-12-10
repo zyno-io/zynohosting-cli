@@ -26,6 +26,14 @@ export interface QueryDatabaseOptions extends DatabaseCommandOptions {
     queryTimeoutSeconds?: number;
 }
 
+/** The server's rule: 1 to 64 characters, no control characters. */
+export function validateTableName(table: string): string {
+    if (!table || [...table].length > 64 || /[\u0000-\u001f\u007f]/.test(table)) {
+        throw new CliError('Table name must be 1–64 characters with no control characters', 2, 'invalid_table');
+    }
+    return table;
+}
+
 /** Validate and convert user-facing query options to the agent request. */
 export function buildQueryRequest(sql: string, options: { maxRows?: number | undefined; timeoutSeconds?: number | undefined }): DatabaseQueryRequest {
     const invalid = (message: string) => new CliError(message, 2, 'invalid_query');
@@ -52,7 +60,11 @@ export function buildQueryRequest(sql: string, options: { maxRows?: number | und
     };
 }
 
-/** Open a session, run `use`, then revoke the session (best effort) whatever the outcome. */
+/**
+ * Open (or re-open) the caller's database session and run `use` with it. Sessions are never revoked here: the server
+ * hands the same session to every caller with the same owner, so revoking would end sessions other processes (such as a
+ * running MCP server) are using. They expire on their own, at most an hour after they were created.
+ */
 export async function withDatabaseSession<T>(
     manager: ManagerClient,
     siteRef: string,
@@ -65,11 +77,7 @@ export async function withDatabaseSession<T>(
     } catch (error) {
         throw mapDatabaseSessionError(error);
     }
-    try {
-        return await use(new DatabaseClient(session.endpoint, session.accessToken, requestTimeoutMs), session);
-    } finally {
-        await manager.revokeDatabaseSession(siteRef, session.sessionId).catch(() => {});
-    }
+    return use(new DatabaseClient(session.endpoint, session.accessToken, requestTimeoutMs), session);
 }
 
 export async function queryDatabase(siteRef: string, sql: string, options: QueryDatabaseOptions): Promise<DatabaseQueryResult> {
@@ -92,9 +100,7 @@ export async function schemaDatabase(
     table: string | undefined,
     options: DatabaseCommandOptions
 ): Promise<DatabaseSchemaTables | DatabaseSchemaTableDetail> {
-    if (table !== undefined && (!table.trim() || table.includes('\0') || Buffer.byteLength(table) > 256)) {
-        throw new CliError('Table name must be 1–256 bytes with no NUL', 2, 'invalid_query');
-    }
+    if (table !== undefined) validateTableName(table);
     const manager = await managerClient(options, 30_000);
     const result = await withDatabaseSession(manager, siteRef, Math.max(1, options.timeoutSeconds ?? 60) * 1000, client => client.schema(table));
     if (options.json) process.stdout.write(`${JSON.stringify(result)}\n`);

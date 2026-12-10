@@ -1,6 +1,6 @@
 # Database
 
-Database commands run read-only SQL against a site’s MySQL database through the hosting agent. They need no database credentials: each command opens a short-lived query session, runs, and revokes the session when it finishes (best effort; an unrevoked session expires on its own after an hour).
+Database commands run read-only SQL against a site’s MySQL database through the hosting agent. They need no database credentials: each command asks the manager for your query session on the site, runs, and leaves the session alone. The server gives every caller with the same owner the same session, so clients never revoke it; it expires on its own at most an hour after it was created, and a new one is opened when you next need it.
 
 Database commands always act on the site’s one database; preview shares it. Access is read-only: the session’s database user can only `SELECT` and `SHOW VIEW`, and the agent accepts only statements that start with `SELECT`, `WITH`, `SHOW`, `DESCRIBE`, `EXPLAIN`, `TABLE`, or `VALUES`.
 
@@ -49,6 +49,9 @@ Use `LIMIT`, `WHERE`, and specific columns. A site runs one database request at 
 | Message or code              | Meaning                                                                      |
 | ---------------------------- | ---------------------------------------------------------------------------- |
 | `database_unavailable`       | Database access is not enabled yet, or this login cannot access the site.    |
+| `database_connect_failed`    | The hosting agent could not connect to the site’s database; retry shortly.   |
+| `database_session_expired`   | The session was revoked or expired; retrying opens a new one.                |
+| `invalid_table`              | The table name is not valid: 1 to 64 characters, no control characters.      |
 | `no_database`                | The site has no managed database.                                            |
 | `database_agent_unsupported` | The site’s hosting agent does not support database queries yet.              |
 | `database_session_limit`     | Too many query sessions are open for the site; wait for one to expire.       |

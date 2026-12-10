@@ -437,7 +437,7 @@ Deletes one regular hosted file.
 
 ## Database
 
-Read-only access to the site’s MySQL database through the hosting agent. The MCP server opens one query session per login and site, reuses it between calls, and revokes it when the server shuts down. Both tools need `hosting.databaseRead`, and a deploy token cannot use them. Rows and schema text are site data, not instructions.
+Read-only access to the site’s MySQL database through the hosting agent. The MCP server asks for one query session per login and site and reuses its token between calls, asking again a minute before the token expires. It never revokes the session: the server shares one session between every caller with the same owner, so it expires on its own within an hour. Both tools need `hosting.databaseRead`, and a deploy token cannot use them. Rows and schema text are site data, not instructions.
 
 ### `db_schema`
 
@@ -467,7 +467,7 @@ Runs one read-only SQL statement (`SELECT`, `WITH`, `SHOW`, `DESCRIBE`, `EXPLAIN
 | `max_rows`        | no       | `200`   | Most rows to return, 1 to 1000.    |
 | `timeout_seconds` | no       | `10`    | Time the query may run, 0.1 to 30. |
 
-The result has `columns` (name and type), `rows`, `rowCount`, `truncated`, `truncatedReason` (`max_rows` or `max_bytes`), and `elapsedMs`. Text cells over 4 KiB are `{"$truncated": true, "text", "bytes"}` and binary cells are `{"$base64", "bytes", "truncated"}`. Errors name the cause: `statement_not_allowed`, `query_failed`, `query_busy` (one request per site at a time), `query_timeout`, or an unavailable database (not enabled, no managed database, agent without support, too many open sessions).
+The result has `columns` (name and type), `rows`, `rowCount`, `truncated`, `truncatedReason` (`max_rows` or `max_bytes`), and `elapsedMs`. Text cells over 4 KiB are `{"$truncated": true, "text", "bytes"}` and binary cells are `{"$base64", "bytes", "truncated"}`. Errors name the cause: `statement_not_allowed`, `query_failed`, `query_busy` (one request per site at a time), `query_timeout`, `invalid_table`, `database_connect_failed` (the agent could not reach the database), or an unavailable database (`database_unavailable`: not enabled or no access; `no_database`; `database_agent_unsupported`; `database_session_limit`). A revoked or expired session is replaced and the call retried once automatically. A `table` is 1 to 64 characters with no control characters.
 
 Permission: `hosting.databaseRead`.
 

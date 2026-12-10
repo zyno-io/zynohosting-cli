@@ -172,7 +172,7 @@ After the user names a domain, the agent verifies it with `list_sites` or `get_s
 
 ## Available tools
 
-The server exposes thirty tools:
+The server exposes thirty-two tools:
 
 - `login`
 - `list_logins`

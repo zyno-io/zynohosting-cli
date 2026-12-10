@@ -26,7 +26,7 @@ import { configLocation, ConfigOverrides, type HostingEnvironment, ResolvedConfi
 import { CliError, errorMessage, HttpError } from '../errors.js';
 import { DELEGABLE_PERMISSION_KEYS, permissionCapabilityLines } from '../permissions.js';
 import { NOT_FOUND_HANDLING_MODES, PREVIEW_RESOURCE_NOTICE } from '../protocol.js';
-import { registerDatabaseMcp, DatabaseSessionCache } from './database.js';
+import { registerDatabaseMcp } from './database.js';
 import { registerDeployTokensMcp } from './deploy-tokens.js';
 import { registerFormsMcp } from './forms.js';
 import { AllowedLocalRoots } from './local-paths.js';
@@ -81,11 +81,7 @@ export async function createHostingMcpServer(options: McpServerOptions): Promise
             promotions.clear();
         }
     );
-    const databaseSessions = new DatabaseSessionCache();
-    server.server.onclose = () => {
-        authentication.close();
-        void databaseSessions.closeAll();
-    };
+    server.server.onclose = () => authentication.close();
 
     // Every tool except the sign-in ones accepts an optional `tenant`: which saved login to use for that one call.
     // It is registered here, once, so form tools and any tool added later get it, and is carried to
@@ -269,7 +265,7 @@ export async function createHostingMcpServer(options: McpServerOptions): Promise
 
     registerFormsMcp(server, () => authentication.clients());
     registerDeployTokensMcp(server, () => authentication.clients());
-    registerDatabaseMcp(server, () => authentication.clients(), databaseSessions);
+    registerDatabaseMcp(server, () => authentication.clients());
 
     server.registerTool(
         'list_sites',

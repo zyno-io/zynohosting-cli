@@ -77,14 +77,6 @@ export class ManagerClient {
         );
     }
 
-    async revokeDatabaseSession(siteRef: string, sessionId: string): Promise<void> {
-        await requestJson(`${this.apiUrl}/v1/sites/${encodeURIComponent(siteRef)}/database-sessions/${encodeURIComponent(sessionId)}`, {
-            method: 'DELETE',
-            timeoutMs: this.timeoutMs,
-            headers: { ...(await authorizationHeaders(this.credential)), Accept: 'application/json' }
-        });
-    }
-
     async createAccessSession(siteRef: string, scopes: AgentAccessScope[], target: DeploymentTarget = 'production'): Promise<AccessSession> {
         const requestedScopes = [...new Set(scopes)];
         const value = await requestJson(`${this.apiUrl}/v1/sites/${encodeURIComponent(siteRef)}/access-sessions`, {
