@@ -187,6 +187,8 @@ The server exposes twenty-three tools:
 - `update_form_bot_protection`
 - `update_form_origins`
 - `list_files`
+- `search_files`
+- `read_file`
 - `get_file`
 - `put_file`
 - `delete_file`

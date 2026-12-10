@@ -122,6 +122,69 @@ export interface FileDeleteResult {
     path: string;
 }
 
+export type FileSearchMode = 'content' | 'files' | 'count';
+export type FileSearchTruncatedReason = 'max_results' | 'max_bytes' | 'timeout';
+
+export interface FileSearchRequest {
+    pattern: string;
+    fixedStrings?: boolean;
+    caseInsensitive?: boolean;
+    path?: string;
+    globs?: string[];
+    noDefaultExcludes?: boolean;
+    includeSensitive?: boolean;
+    mode?: FileSearchMode;
+    context?: number;
+    maxResults?: number;
+}
+
+export interface FileSearchContextLine {
+    line: number;
+    text: string;
+}
+
+export type FileSearchResult =
+    | { path: string; line: number; text: string; before?: FileSearchContextLine[]; after?: FileSearchContextLine[] }
+    | { path: string; count: number }
+    | { path: string };
+
+export interface FileSearchResponse {
+    path: string;
+    mode: FileSearchMode;
+    results: FileSearchResult[];
+    truncated: boolean;
+    truncatedReason?: FileSearchTruncatedReason;
+    warnings: string[];
+    elapsedMs: number;
+}
+
+export interface FileSearchCapability {
+    maxResults: number;
+    maxContext: number;
+    timeoutMs: number;
+    maxFileBytes: number;
+    excludes: string[];
+    sensitiveExcludes: string[];
+}
+
+export interface FileCapabilities {
+    protocolVersion: number;
+    /** Absent when the hosting agent predates file search. */
+    search?: FileSearchCapability;
+}
+
+export const FILE_SEARCH_LIMITS = {
+    patternBytes: 1024,
+    globs: 32,
+    globBytes: 256,
+    maxContext: 5,
+    maxResults: 1000
+} as const;
+
+// Bounds on what an agent may send back, independent of the request: a misbehaving agent must not
+// make the CLI hold arbitrary amounts of memory or flood a terminal.
+const SEARCH_RESPONSE_LIMITS = { results: 5000, text: 64 * 1024, path: 4096, warnings: 50, warningLength: 1000, context: 10 } as const;
+
 export interface DeploymentLimits {
     maxFiles: number;
     maxPathBytes: number;
@@ -451,6 +514,90 @@ export function parseCapabilities(value: unknown): AgentCapabilities {
         );
     }
     return result;
+}
+
+export function parseFileCapabilities(value: unknown): FileCapabilities {
+    const object = record(value, 'file capabilities');
+    const result: FileCapabilities = { protocolVersion: integer(object.protocolVersion, 'protocolVersion') };
+    if (object.search !== undefined && object.search !== null) {
+        const search = record(object.search, 'search');
+        result.search = {
+            maxResults: positiveInteger(search.maxResults, 'search.maxResults'),
+            maxContext: nonNegativeInteger(search.maxContext, 'search.maxContext'),
+            timeoutMs: positiveInteger(search.timeoutMs, 'search.timeoutMs'),
+            maxFileBytes: positiveInteger(search.maxFileBytes, 'search.maxFileBytes'),
+            excludes: array(search.excludes, 'search.excludes').map((item, index) => string(item, `search.excludes[${index}]`)),
+            sensitiveExcludes: array(search.sensitiveExcludes, 'search.sensitiveExcludes').map((item, index) =>
+                string(item, `search.sensitiveExcludes[${index}]`)
+            )
+        };
+    }
+    return result;
+}
+
+export function parseFileSearchResponse(value: unknown): FileSearchResponse {
+    const object = record(value, 'file search response');
+    const mode = object.mode;
+    if (mode !== 'content' && mode !== 'files' && mode !== 'count') throw new CliError('Invalid mode', 5, 'invalid_agent_response');
+    const rawResults = array(object.results, 'results');
+    if (rawResults.length > SEARCH_RESPONSE_LIMITS.results) throw new CliError('Invalid results', 5, 'invalid_agent_response');
+    const results = rawResults.map((item, index) => parseSearchResult(item, mode, `results[${index}]`));
+    const rawWarnings = array(object.warnings, 'warnings');
+    if (rawWarnings.length > SEARCH_RESPONSE_LIMITS.warnings) throw new CliError('Invalid warnings', 5, 'invalid_agent_response');
+    const truncated = boolean(object.truncated, 'truncated');
+    const response: FileSearchResponse = {
+        path: searchPath(object.path, 'path', true),
+        mode,
+        results,
+        truncated,
+        warnings: rawWarnings.map((item, index) => boundedText(item, `warnings[${index}]`, SEARCH_RESPONSE_LIMITS.warningLength, true)),
+        elapsedMs: nonNegativeInteger(object.elapsedMs, 'elapsedMs')
+    };
+    if (object.truncatedReason !== undefined) {
+        const reason = object.truncatedReason;
+        if (reason !== 'max_results' && reason !== 'max_bytes' && reason !== 'timeout') {
+            throw new CliError('Invalid truncatedReason', 5, 'invalid_agent_response');
+        }
+        response.truncatedReason = reason;
+    }
+    return response;
+}
+
+function parseSearchResult(value: unknown, mode: FileSearchMode, field: string): FileSearchResult {
+    const object = record(value, field);
+    const path = searchPath(object.path, `${field}.path`, false);
+    if (mode === 'files') return { path };
+    if (mode === 'count') return { path, count: positiveInteger(object.count, `${field}.count`) };
+    const result: FileSearchResult = {
+        path,
+        line: positiveInteger(object.line, `${field}.line`),
+        text: boundedText(object.text, `${field}.text`, SEARCH_RESPONSE_LIMITS.text, true)
+    };
+    for (const side of ['before', 'after'] as const) {
+        if (object[side] === undefined) continue;
+        const lines = array(object[side], `${field}.${side}`);
+        if (lines.length > SEARCH_RESPONSE_LIMITS.context) throw new CliError(`Invalid ${field}.${side}`, 5, 'invalid_agent_response');
+        result[side] = lines.map((item, index) => {
+            const entry = record(item, `${field}.${side}[${index}]`);
+            return {
+                line: positiveInteger(entry.line, `${field}.${side}[${index}].line`),
+                text: boundedText(entry.text, `${field}.${side}[${index}].text`, SEARCH_RESPONSE_LIMITS.text, true)
+            };
+        });
+    }
+    return result;
+}
+
+function searchPath(value: unknown, field: string, allowEmpty: boolean): string {
+    const result = boundedText(value, field, SEARCH_RESPONSE_LIMITS.path, allowEmpty);
+    if (result.includes('\0')) throw new CliError(`Invalid ${field}`, 5, 'invalid_agent_response');
+    return result;
+}
+
+function boundedText(value: unknown, field: string, maxLength: number, allowEmpty: boolean): string {
+    if (typeof value !== 'string' || (!allowEmpty && !value) || value.length > maxLength)
+        throw new CliError(`Invalid ${field}`, 5, 'invalid_agent_response');
+    return value;
 }
 
 export function parseInventoryPlan(value: unknown, fileCount: number): InventoryPlanResponse {

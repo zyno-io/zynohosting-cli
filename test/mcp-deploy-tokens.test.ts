@@ -145,7 +145,9 @@ test('an MCP process holding a deploy token can use only the deploy-token tools'
             ['get_site', { site: 'example.com' }],
             ['request_deploy_token', { site: 'example.com', environments: ['production'] }],
             ['list_deploy_tokens', {}],
-            ['list_files', { site: 'example.com' }]
+            ['list_files', { site: 'example.com' }],
+            ['search_files', { site: 'example.com', pattern: 'x' }],
+            ['read_file', { site: 'example.com', path: 'index.html' }]
         ] as const) {
             const result = await call(mcp.client, name, args as Record<string, unknown>);
             assert.equal(result.called.isError, true, name);

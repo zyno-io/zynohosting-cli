@@ -1,5 +1,17 @@
 import { CliError } from '../errors.js';
-import { FileDeleteResult, FileListResponse, FilePutResult, parseFileDeleteResult, parseFileList, parseFilePutResult } from '../protocol.js';
+import {
+    FileCapabilities,
+    FileDeleteResult,
+    FileListResponse,
+    FilePutResult,
+    FileSearchRequest,
+    FileSearchResponse,
+    parseFileCapabilities,
+    parseFileDeleteResult,
+    parseFileList,
+    parseFilePutResult,
+    parseFileSearchResponse
+} from '../protocol.js';
 import { request, requestJson, requestStream, StreamingResponse } from './http.js';
 
 export class FileClient {
@@ -23,6 +35,26 @@ export class FileClient {
         );
         if (result.path !== path || result.recursive !== recursive) {
             throw new CliError('Agent returned a mismatched file listing', 5, 'invalid_agent_response');
+        }
+        return result;
+    }
+
+    async capabilities(): Promise<FileCapabilities> {
+        return parseFileCapabilities(await requestJson(this.url('/capabilities', {}), { headers: this.headers(), timeoutMs: this.timeoutMs }));
+    }
+
+    async search(search: FileSearchRequest): Promise<FileSearchResponse> {
+        const body = JSON.stringify(search);
+        const result = parseFileSearchResponse(
+            await requestJson(this.url('/search', {}), {
+                method: 'POST',
+                headers: this.headers({ 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(body)) }),
+                body,
+                timeoutMs: this.timeoutMs
+            })
+        );
+        if (result.path !== (search.path ?? '') || result.mode !== (search.mode ?? 'content')) {
+            throw new CliError('Agent returned a mismatched search response', 5, 'invalid_agent_response');
         }
         return result;
     }
