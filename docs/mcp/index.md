@@ -194,6 +194,8 @@ The server exposes thirty-two tools:
 - `delete_file`
 - `db_schema`
 - `db_query`
+- `db_plan_write`
+- `db_apply_write`
 - `plan_deploy`
 - `apply_deploy`
 - `plan_promote`
