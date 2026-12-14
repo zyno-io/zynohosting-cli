@@ -5,7 +5,7 @@ import { z } from 'zod';
 import type { ManagerClient } from '../api/manager-client.js';
 
 import { DatabaseClient, mapDatabaseSessionError } from '../api/database-client.js';
-import { buildApplyRequest, buildPlanRequest, buildQueryRequest, validateTableName } from '../commands/database.js';
+import { buildApplyRequest, writeRequestTimeout, buildPlanRequest, buildQueryRequest, validateTableName } from '../commands/database.js';
 import { CliError } from '../errors.js';
 import { DATABASE_QUERY_LIMITS, DATABASE_WRITE_LIMITS, DatabaseAccess, DatabaseSession } from '../protocol.js';
 
@@ -71,6 +71,18 @@ export class DatabaseSessionCache {
 
     forget(manager: ManagerClient, site: string, access: DatabaseAccess = 'read'): void {
         this.entries.get(manager)?.delete(cacheKey(site, access));
+    }
+}
+
+/** Put the error code in the message, so it matches the codes the server instructions and tool descriptions name. */
+async function withErrorCode<T>(run: () => Promise<T>): Promise<T> {
+    try {
+        return await run();
+    } catch (error) {
+        if (error instanceof CliError && error.code && !error.message.startsWith(`${error.code}:`)) {
+            throw new CliError(`${error.code}: ${error.message}`, error.exitCode, error.code, error.details);
+        }
+        throw error;
     }
 }
 
@@ -213,14 +225,11 @@ export function registerDatabaseMcp(
             },
             annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }
         },
-        async ({ site, sql, maxAffectedRows, timeoutMs, allowCascades }) => {
-            const request = buildPlanRequest(sql, { maxAffectedRows, timeoutMs, allowCascades });
-            return result(
-                await withWritePlanClient(site, (request.timeoutMs ?? DATABASE_WRITE_LIMITS.defaultTimeoutMs) + 15_000, client =>
-                    client.plan(request)
-                )
-            );
-        }
+        async ({ site, sql, maxAffectedRows, timeoutMs, allowCascades }) =>
+            withErrorCode(async () => {
+                const request = buildPlanRequest(sql, { maxAffectedRows, timeoutMs, allowCascades });
+                return result(await withWritePlanClient(site, writeRequestTimeout(request.timeoutMs), client => client.plan(request)));
+            })
     );
 
     server.registerTool(
@@ -245,14 +254,11 @@ export function registerDatabaseMcp(
             },
             annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }
         },
-        async ({ site, sql, planToken, timeoutMs }) => {
-            const request = buildApplyRequest(sql, planToken, { timeoutMs });
-            return result(
-                await withWriteApplyClient(site, (request.timeoutMs ?? DATABASE_WRITE_LIMITS.defaultTimeoutMs) + 15_000, client =>
-                    client.apply(request)
-                )
-            );
-        }
+        async ({ site, sql, planToken, timeoutMs }) =>
+            withErrorCode(async () => {
+                const request = buildApplyRequest(sql, planToken, { timeoutMs });
+                return result(await withWriteApplyClient(site, writeRequestTimeout(request.timeoutMs), client => client.apply(request)));
+            })
     );
     return cache;
 }

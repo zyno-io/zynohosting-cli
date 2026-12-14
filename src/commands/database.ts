@@ -223,16 +223,21 @@ export async function readWriteSql(options: { sql?: string | undefined; file?: s
     }
 }
 
-function writeRequestTimeout(timeoutMs: number | undefined): number {
-    return (timeoutMs ?? DATABASE_WRITE_LIMITS.defaultTimeoutMs) + 15_000;
+/** The statement limit plus lock-wait, rollback, and commit headroom, capped at 50 seconds. */
+export function writeRequestTimeout(timeoutMs: number | undefined): number {
+    return Math.min((timeoutMs ?? DATABASE_WRITE_LIMITS.defaultTimeoutMs) + 35_000, 50_000);
 }
 
-async function runPlan(siteRef: string, sql: string, options: WriteDatabaseOptions, manager: ManagerClient): Promise<DatabasePlanResult> {
-    const request = buildPlanRequest(sql, {
+function planRequestOf(sql: string, options: WriteDatabaseOptions): DatabasePlanRequest {
+    return buildPlanRequest(sql, {
         maxAffectedRows: options.maxRows,
         timeoutMs: writeTimeoutMs(options.queryTimeoutSeconds),
         allowCascades: options.allowCascades
     });
+}
+
+async function runPlan(siteRef: string, sql: string, options: WriteDatabaseOptions, manager: ManagerClient): Promise<DatabasePlanResult> {
+    const request = planRequestOf(sql, options);
     return withDatabaseSession(manager, siteRef, writeRequestTimeout(request.timeoutMs), client => client.plan(request), 'write');
 }
 
@@ -265,7 +270,6 @@ export async function execDatabase(
     siteRef: string,
     options: ExecDatabaseOptions
 ): Promise<{ plan: DatabasePlanResult; result?: DatabaseApplyResult }> {
-    const sql = await readWriteSql(options);
     const interactive = options.interactive ?? Boolean(process.stdin.isTTY);
     if (!options.yes && (!interactive || options.json)) {
         throw new CliError(
@@ -274,23 +278,45 @@ export async function execDatabase(
             'confirmation_required'
         );
     }
-    const manager = await managerClient(options, 30_000);
-    const plan = await runPlan(siteRef, sql, options, manager);
-    if (!options.json) process.stdout.write(formatPlan(plan));
-    if (!options.yes) {
-        const confirmed = await (options.confirm ?? (() => new Output(false).confirm()))();
-        if (!confirmed) {
-            process.stderr.write('Cancelled; nothing was changed.\n');
-            return { plan };
-        }
+    if (!options.yes && options.file === '-') {
+        // Reading the statement from standard input uses up the terminal, so there is nothing left to answer the prompt.
+        throw new CliError(
+            'db exec cannot read the statement from standard input and also ask for confirmation. Use --file <path> or --sql, or pass --yes.',
+            2,
+            'confirmation_required'
+        );
     }
-    const result = await runApply(siteRef, sql, plan.planToken, options.queryTimeoutSeconds, manager);
-    if (options.json) process.stdout.write(`${JSON.stringify({ plan, result })}\n`);
-    else process.stdout.write(formatApplyResult(result));
-    return { plan, result };
+    const sql = await readWriteSql(options);
+    const manager = await managerClient(options, 30_000);
+    const planRequest = planRequestOf(sql, options);
+    const applyRequest = (planToken: string) => buildApplyRequest(sql, planToken, { timeoutMs: planRequest.timeoutMs });
+    // Plan tokens are bound to the write session, so plan and apply must use the same one.
+    return withDatabaseSession(
+        manager,
+        siteRef,
+        writeRequestTimeout(planRequest.timeoutMs),
+        async client => {
+            const plan = await client.plan(planRequest);
+            if (!options.json) process.stdout.write(formatPlan(plan));
+            if (!options.yes) {
+                const confirmed = await (options.confirm ?? (() => new Output(false).confirm()))();
+                if (!confirmed) {
+                    process.stderr.write('Cancelled; nothing was changed.\n');
+                    return { plan };
+                }
+            }
+            const result = await client.apply(applyRequest(plan.planToken));
+            if (options.json) process.stdout.write(`${JSON.stringify({ plan, result })}\n`);
+            else process.stdout.write(formatApplyResult(result));
+            return { plan, result };
+        },
+        'write'
+    );
 }
 
-function shellQuote(value: string): string {
+/** Quote for the shell the command will be pasted into: PowerShell on Windows, POSIX elsewhere. */
+export function shellQuote(value: string, platform: string = process.platform): string {
+    if (platform === 'win32') return `'${value.replace(/'/g, "''")}'`;
     return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 

@@ -73,7 +73,7 @@ Give the statement with `--sql <statement>` or `--file <path>` (`-` reads standa
 | `--sql <statement>`    | plan, apply, exec | The statement.                                                                                     |
 | `--file <path>`        | plan, apply, exec | Read the statement from a file.                                                                    |
 | `--plan-token <token>` | apply             | The token `db plan` printed for this statement.                                                    |
-| `--max-rows <count>`   | plan, exec        | Refuse if more rows match, 1 to 10000; default `1000`.                                            |
+| `--max-rows <count>`   | plan, exec        | Refuse if more rows match, 1 to 10000; default `1000`.                                             |
 | `--timeout <seconds>`  | plan, apply, exec | Time the statement may run, 0.1 to 15; default `5`.                                                |
 | `--allow-cascades`     | plan, exec        | Plan even though the database has cascading foreign keys or triggers. They are listed in the plan. |
 | `-y, --yes`            | exec              | Apply without asking.                                                                              |
@@ -106,6 +106,7 @@ If `db apply` fails with `apply_outcome_unknown` (or the connection drops during
 | `query_busy`                 | Another request is running for the site, or the node is busy; retry shortly.                                         |
 | `query_timeout`              | The query outlived its time limit and was cancelled (for `plan` and `apply`: timed out and was not applied).         |
 | `table_not_found`            | `db schema` was given a table that does not exist.                                                                   |
+| `write_failed`               | MySQL rejected the statement during `plan` or `apply`; the message includes MySQL’s error.                           |
 | `database_write_unavailable` | Writes are not enabled yet, or this login lacks `hosting.databaseWrite`.                                             |
 | `database_writes_restricted` | The site is over its storage quota; free space first.                                                                |
 | `non_transactional_tables`   | Some tables are not InnoDB, so a write cannot roll back.                                                             |

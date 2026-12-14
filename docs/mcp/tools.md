@@ -1,6 +1,6 @@
 # MCP tool reference
 
-All tools return JSON as structured content and as a text content block. Argument names use snake case. There are 25 tools.
+All tools return JSON as structured content and as a text content block. Argument names use snake case, except the database write tools (`db_plan_write`, `db_apply_write`), which use camelCase (`maxAffectedRows`, `planToken`, `timeoutMs`). There are 34 tools.
 
 Every tool except `login`, `list_logins` and `use_login` also accepts an optional `tenant` (a login id, tenant id, or tenant name from `list_logins`) and an optional `account` (an email or account id). They pick which saved login to use for that one call and never change the default. A tenant with several accounts signed in needs `account` (or the full login id), otherwise the call fails with `login_ambiguous`. Omit it to use the default login. The tool schemas show it, so it is not repeated in the tables below.
 
@@ -493,7 +493,7 @@ Dry-runs one `INSERT`, `UPDATE`, `DELETE`, or `REPLACE` in a transaction that is
 | ----------------- | -------- | ------- | --------------------------------------------------------------------- |
 | `site`            | yes      | —       | Site UUID or hostname.                                                |
 | `sql`             | yes      | —       | One statement, at most 64 KiB.                                        |
-| `maxAffectedRows` | no       | `1000`  | Refuse if more rows match, 1 to 10000.                               |
+| `maxAffectedRows` | no       | `1000`  | Refuse if more rows match, 1 to 10000.                                |
 | `timeoutMs`       | no       | `5000`  | Time the statement may run, 100 to 15000.                             |
 | `allowCascades`   | no       | `false` | Plan even though the database has cascading foreign keys or triggers. |
 
@@ -510,7 +510,7 @@ Runs and commits the exact statement that was planned. The token is single use a
 | `planToken` | yes      | —       | The `planToken` from `db_plan_write`.     |
 | `timeoutMs` | no       | `5000`  | Time the statement may run, 100 to 15000. |
 
-The result is `committed: true` with `affectedRows`, `changedRows`, `statement`, `warnings`, and `elapsedMs`. Annotations: destructive. Errors: `database_write_unavailable`, `database_writes_restricted`, `non_transactional_tables`, `cascades_present`, `statement_too_broad`, `too_many_rows`, `affected_rows_changed`, `plan_stale`, `invalid_plan_token`, `apply_outcome_unknown`, `query_timeout` (not applied), plus the session errors above.
+The result is `committed: true` with `affectedRows`, `changedRows`, `statement`, `warnings`, and `elapsedMs`. Annotations: destructive. Errors (the code leads the message, such as `apply_outcome_unknown: …`): `write_failed` (MySQL rejected the statement; includes MySQL’s error), `database_write_unavailable`, `database_writes_restricted`, `non_transactional_tables`, `cascades_present`, `statement_too_broad`, `too_many_rows`, `affected_rows_changed`, `plan_stale`, `invalid_plan_token`, `apply_outcome_unknown`, `query_timeout` (not applied), plus the session errors above.
 
 Permission: `hosting.databaseRead` and `hosting.databaseWrite`.
 

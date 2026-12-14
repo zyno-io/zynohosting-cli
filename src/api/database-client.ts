@@ -150,8 +150,8 @@ function detailNumber(error: HttpError, ...keys: string[]): number | undefined {
 export function mapDatabaseAgentError(error: unknown, context: DatabaseErrorContext = 'read'): unknown {
     const write = context !== 'read';
     if (!(error instanceof HttpError)) {
-        // A response that did not parse still means the request reached the agent.
-        if (context === 'apply' && error instanceof CliError && error.code === 'invalid_agent_response') {
+        // Whatever went wrong after the request was sent (an unparsable response, a body cut off mid-read), the outcome is unknown.
+        if (context === 'apply' && !(error instanceof CliError && error.code === 'apply_outcome_unknown')) {
             return new CliError(`The agent's response could not be read. ${OUTCOME_UNKNOWN_MESSAGE}`, 4, 'apply_outcome_unknown');
         }
         return error;
@@ -168,7 +168,13 @@ export function mapDatabaseAgentError(error: unknown, context: DatabaseErrorCont
                 error.details
             );
         case 'query_failed':
-            return new CliError(`Query failed: ${message}${detailText(error, message)}`, 2, 'query_failed', error.details);
+        case 'write_failed':
+            return new CliError(
+                `${error.code === 'write_failed' ? 'Write failed' : 'Query failed'}: ${message}${detailText(error, message)}`,
+                2,
+                error.code,
+                error.details
+            );
         case 'query_busy':
             return new CliError(
                 'Another database request is already running for this site (or the hosting node is busy). Wait a moment and try again.',
@@ -244,21 +250,36 @@ export function mapDatabaseAgentError(error: unknown, context: DatabaseErrorCont
             return new CliError(`The result of the write is unknown. ${OUTCOME_UNKNOWN_MESSAGE}`, 4, 'apply_outcome_unknown', error.details);
         default:
     }
-    if (context === 'apply' && (error.status === 0 || error.status === 408 || error.code === 'invalid_json_response')) {
-        return new CliError(`The connection to the agent failed before a result arrived. ${OUTCOME_UNKNOWN_MESSAGE}`, 4, 'apply_outcome_unknown');
+    if (context === 'apply') {
+        // Only these are definite: the write never started. Anything else may have reached COMMIT.
+        if (error.status === 502 && mysqlCodeOf(error) === 'ER_ACCESS_DENIED_ERROR') {
+            return new CliError(
+                'The database session was revoked or has expired, so the plan token no longer works. Plan the statement again.',
+                3,
+                'database_session_expired'
+            );
+        }
+        if (error.status === 502 && (error.code === 'database_unavailable' || error.code === 'database_connect_failed')) {
+            return new CliError(
+                "Could not connect to the site's database; the write was not applied. Try again shortly.",
+                4,
+                'database_connect_failed',
+                error.details
+            );
+        }
+        if (error.status === 401) {
+            return new CliError(
+                'The database session token was rejected or has expired, so the plan token no longer works. Plan the statement again.',
+                3,
+                'database_session_expired'
+            );
+        }
+        return new CliError(`The agent did not confirm the write. ${OUTCOME_UNKNOWN_MESSAGE}`, 4, 'apply_outcome_unknown', error.details);
     }
     if (error.status === 502) {
         // The session's database user is gone: it was revoked or expired on the server.
         if (mysqlCodeOf(error) === 'ER_ACCESS_DENIED_ERROR') {
             return new CliError('The database session was revoked or has expired. Try again to open a new session.', 3, 'database_session_expired');
-        }
-        if (context === 'apply' && error.code !== 'database_connect_failed') {
-            return new CliError(
-                `The agent returned an error after the write was sent. ${OUTCOME_UNKNOWN_MESSAGE}`,
-                4,
-                'apply_outcome_unknown',
-                error.details
-            );
         }
         return new CliError("Could not connect to the site's database. Try again shortly.", 4, 'database_connect_failed', error.details);
     }
@@ -268,14 +289,6 @@ export function mapDatabaseAgentError(error: unknown, context: DatabaseErrorCont
             'The database session token was rejected or has expired. Try again to open a new session.',
             3,
             'database_session_expired'
-        );
-    }
-    if (context === 'apply' && error.status >= 500) {
-        return new CliError(
-            `The agent returned an error after the write was sent. ${OUTCOME_UNKNOWN_MESSAGE}`,
-            4,
-            'apply_outcome_unknown',
-            error.details
         );
     }
     return error;

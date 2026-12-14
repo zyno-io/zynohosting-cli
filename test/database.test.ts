@@ -21,7 +21,9 @@ import {
     formatQueryResult,
     formatSchema,
     planDatabase,
-    renderCell
+    renderCell,
+    shellQuote,
+    writeRequestTimeout
 } from '../src/commands/database.js';
 import { CliError, HttpError } from '../src/errors.js';
 import { DatabaseSessionCache } from '../src/mcp/database.js';
@@ -780,7 +782,20 @@ test('maps plan and apply errors to clear messages', () => {
         assert.match(timeout.message, /timed out and was not applied/);
         assert.doesNotMatch(timeout.message, /cancel/i);
     }
-    assert.match((mapDatabaseAgentError(new HttpError('slow', 504), 'apply') as CliError).message, /not applied/);
+    // A bare 504 (a proxy page) says nothing about the transaction on apply; only the agent's own query_timeout does.
+    assert.equal((mapDatabaseAgentError(new HttpError('<html>Gateway Timeout</html>', 504), 'apply') as CliError).code, 'apply_outcome_unknown');
+    assert.match((mapDatabaseAgentError(new HttpError('slow', 504), 'plan') as CliError).message, /not applied/);
+    // Anything unclassified during apply, even a raw undici error from a body cut off mid-read, is an unknown outcome.
+    assert.equal((mapDatabaseAgentError(new TypeError('terminated'), 'apply') as CliError).code, 'apply_outcome_unknown');
+    assert.equal((mapDatabaseAgentError(new HttpError('nope', 403, 'forbidden'), 'apply') as CliError).code, 'apply_outcome_unknown');
+    assert(mapDatabaseAgentError(new TypeError('terminated'), 'plan') instanceof TypeError);
+    // SQL errors from plan and apply read like query errors.
+    const writeFailed = mapDatabaseAgentError(
+        new HttpError('Duplicate entry', 400, 'write_failed', { mysqlCode: 'ER_DUP_ENTRY' }),
+        'apply'
+    ) as CliError;
+    assert.equal(writeFailed.code, 'write_failed');
+    assert.match(writeFailed.message, /Write failed: Duplicate entry \(MySQL ER_DUP_ENTRY\)/);
     // Reads keep their wording.
     assert.match((mapDatabaseAgentError(new HttpError('x', 504, 'query_timeout')) as CliError).message, /cancelled/);
 
@@ -798,7 +813,7 @@ test('maps plan and apply errors to clear messages', () => {
     assert.equal((mapDatabaseAgentError(new HttpError('Request failed', 0, 'network_error'), 'plan') as CliError).code, 'network_error');
     // A connect failure before the statement is definite.
     assert.equal(
-        (mapDatabaseAgentError(new HttpError('connect failed', 502, 'database_connect_failed', { mysqlCode: 'ECONNREFUSED' }), 'apply') as CliError)
+        (mapDatabaseAgentError(new HttpError('connect failed', 502, 'database_unavailable', { mysqlCode: 'ECONNREFUSED' }), 'apply') as CliError)
             .code,
         'database_connect_failed'
     );
@@ -806,6 +821,15 @@ test('maps plan and apply errors to clear messages', () => {
         (mapDatabaseAgentError(new HttpError('denied', 502, 'database_error', { mysqlCode: 'ER_ACCESS_DENIED_ERROR' }), 'apply') as CliError).code,
         'database_session_expired'
     );
+    assert.match(
+        (mapDatabaseAgentError(new HttpError('denied', 502, 'database_error', { mysqlCode: 'ER_ACCESS_DENIED_ERROR' }), 'apply') as CliError).message,
+        /Plan the statement again/
+    );
+    assert.equal(writeRequestTimeout(undefined), 40_000);
+    assert.equal(writeRequestTimeout(15_000), 50_000);
+    assert.equal(writeRequestTimeout(100), 35_100);
+    assert.equal(shellQuote("it's", 'win32'), "'it''s'");
+    assert.equal(shellQuote("it's", 'linux'), "'it'\\''s'");
 });
 
 test('plan output shows counts, warnings, cascades, triggers, notes, and the exact apply command', async () => {
@@ -897,6 +921,9 @@ test('db exec plans, confirms, and applies; --yes skips the prompt; non-interact
         assert.match(capture.out.join(''), /Applied and committed/);
         assert(!capture.out.join('').includes('zynohosting db apply'), 'exec does not print the apply command');
 
+        assert.equal(mock.state.sessions, 1, 'plan and apply share one write session');
+        assert.equal(mock.state.tokens[0], mock.state.tokens[1]);
+
         // Confirmed on a terminal.
         let prompts = 0;
         const confirmed = await execDatabase('example.com', { ...common, interactive: true, confirm: async () => (prompts++, true) });
@@ -910,6 +937,9 @@ test('db exec plans, confirms, and applies; --yes skips the prompt; non-interact
         assert.equal(mock.state.plans.length, 3);
         assert.equal(mock.state.applies.length, 2);
         assert.match(capture.err.join(''), /nothing was changed/);
+
+        // Reading the statement from stdin leaves nothing to answer the prompt.
+        await assert.rejects(execDatabase('example.com', { apiUrl: mock.url, apiKey: 'secret', file: '-', interactive: true }), /standard input/);
 
         // No terminal and no --yes: refuse before touching the server.
         const sessionsBefore = mock.state.sessions;
@@ -1044,6 +1074,7 @@ test('db_plan_write and db_apply_write describe themselves, use write sessions, 
         const unknown = await mcp.call('db_apply_write', { site: 'example.com', sql: UPDATE_SQL, planToken: 'tok' });
         assert.equal(unknown.isError, true);
         assert.match(JSON.stringify(unknown), /may or may not have been applied/);
+        assert.match(JSON.stringify(unknown), /apply_outcome_unknown: /);
         assert.doesNotMatch(JSON.stringify(unknown), /cancel/i);
         assert.equal(mock.state.applies.length, appliesAtStart + 2);
         delete mock.state.failAgent;
