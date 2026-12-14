@@ -726,6 +726,25 @@ function boundedText(value: unknown, field: string, maxLength: number, allowEmpt
     return value;
 }
 
+/** A started database export: where to download the gzip SQL dump from, and the token to send there. */
+export interface DatabaseExportSession {
+    exportId: string;
+    endpoint: string;
+    accessToken: string;
+    /** When the token and the temporary database user behind the export stop working. */
+    expiresAt: string;
+}
+
+export function parseDatabaseExportSession(value: unknown): DatabaseExportSession {
+    const object = record(value, 'database export');
+    return {
+        exportId: uuid(object.exportId, 'exportId'),
+        endpoint: safeEndpoint(object.endpoint, 'endpoint'),
+        accessToken: string(object.accessToken, 'accessToken'),
+        expiresAt: isoDate(object.expiresAt, 'expiresAt')
+    };
+}
+
 export function parseDatabaseSession(value: unknown): DatabaseSession {
     const object = record(value, 'database session');
     const database = record(object.database, 'database');

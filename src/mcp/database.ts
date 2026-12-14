@@ -3,8 +3,10 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 
 import type { ManagerClient } from '../api/manager-client.js';
+import type { AllowedLocalRoots } from './local-paths.js';
 
 import { DatabaseClient, mapDatabaseSessionError } from '../api/database-client.js';
+import { downloadDatabaseExport } from '../commands/database-export.js';
 import { buildApplyRequest, writeRequestTimeout, buildPlanRequest, buildQueryRequest, validateTableName } from '../commands/database.js';
 import { CliError } from '../errors.js';
 import { DATABASE_QUERY_LIMITS, DATABASE_WRITE_LIMITS, DatabaseAccess, DatabaseSession } from '../protocol.js';
@@ -99,7 +101,8 @@ function result(value: unknown) {
 export function registerDatabaseMcp(
     server: McpServer,
     getClients: () => Promise<DatabaseMcpClients>,
-    cache: DatabaseSessionCache = new DatabaseSessionCache()
+    cache: DatabaseSessionCache = new DatabaseSessionCache(),
+    roots?: AllowedLocalRoots
 ): DatabaseSessionCache {
     /** Run against the site's session; one retry with a fresh session if the token was rejected. */
     const withClient = async <T>(site: string, requestTimeoutMs: number, run: (client: DatabaseClient) => Promise<T>): Promise<T> => {
@@ -260,5 +263,32 @@ export function registerDatabaseMcp(
                 return result(await withWriteApplyClient(site, writeRequestTimeout(request.timeoutMs), client => client.apply(request)));
             })
     );
+
+    if (roots) {
+        server.registerTool(
+            'db_export',
+            {
+                title: 'Export the site database to a local file',
+                description:
+                    'Download a gzip-compressed SQL dump of the site’s whole MySQL database to a file on the MCP process filesystem (absolute path, inside an MCP root when roots are configured). Returns the path, byte count, and export id, never the dump itself. Each call creates a temporary read-only database user on the server and allows one export per site at a time (409 export_in_progress): NEVER retry it automatically; on network_error or export_too_large the partial file has already been deleted. Refuses to overwrite an existing file unless overwrite is true. The dump contains all of the site’s data, including personal data and credentials in tables such as wp_users and wp_options; save it only where the user wants it and do not read it back into the conversation. Needs hosting.databaseRead.',
+                inputSchema: {
+                    site: z.string().min(1),
+                    path: z
+                        .string()
+                        .min(1)
+                        .describe('Absolute local destination, for example /home/me/site.sql.gz; inside an MCP root when roots are configured'),
+                    overwrite: z.boolean().default(false)
+                },
+                annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
+            },
+            async ({ site, path, overwrite }) =>
+                withErrorCode(async () => {
+                    const destination = await roots.destination(path);
+                    const { manager } = await getClients();
+                    const exported = await downloadDatabaseExport(manager, site, destination, { force: overwrite });
+                    return result({ site, path: exported.path, bytes: exported.bytes, exportId: exported.exportId });
+                })
+        );
+    }
     return cache;
 }

@@ -99,6 +99,7 @@ const tools = [
     { name: 'db_query', description: 'Run a read-only SQL query on a site’s database' },
     { name: 'db_plan_write', description: 'Dry-run an INSERT, UPDATE, DELETE, or REPLACE and get a plan token' },
     { name: 'db_apply_write', description: 'Apply a planned database write' },
+    { name: 'db_export', description: 'Download a gzip SQL dump of a site’s database to a local file' },
     { name: 'put_file', description: 'Upload one local file' },
     { name: 'delete_file', description: 'Delete one remote file' },
     { name: 'plan_deploy', description: 'Plan a production or preview deployment for review' },

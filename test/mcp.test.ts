@@ -194,6 +194,7 @@ test('serves site metadata and downloads files only inside allowed roots', async
             'apply_promote',
             'create_basic_form',
             'db_apply_write',
+            'db_export',
             'db_plan_write',
             'db_query',
             'db_schema',

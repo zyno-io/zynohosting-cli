@@ -13,7 +13,7 @@ ZynoHosting and ZynoForms automation use tenant permissions at their APIs. Hosti
 | `hosting.deploy`            | Deploy production/preview content, promote preview, change missing-page handling and runtime, and approve or revoke deploy tokens. |
 | `hosting.download`          | Download the deployable snapshot.                                                                                                  |
 | `hosting.downloadSensitive` | Include protected and user-generated content in a snapshot.                                                                        |
-| `hosting.databaseRead`      | Run read-only queries on the site database and list its tables.                                                                    |
+| `hosting.databaseRead`      | Run read-only queries on the site database, list its tables, and download a SQL dump of it.                                        |
 | `hosting.databaseWrite`     | Change rows in the site database with INSERT, UPDATE, DELETE, and REPLACE. Also needs `hosting.databaseRead`.                      |
 | `hosting.analyticsRead`     | Read hosting analytics.                                                                                                            |
 | `hosting.analyticsManage`   | Change analytics configuration.                                                                                                    |

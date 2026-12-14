@@ -331,3 +331,38 @@ export function mapDatabaseSessionError(error: unknown, access: DatabaseAccess =
     }
     return error;
 }
+
+/** Turn a manager error from starting a database export into a message that names the likely cause. */
+export function mapDatabaseExportError(error: unknown): unknown {
+    if (!(error instanceof HttpError)) return error;
+    if (error.status === 404) {
+        return new CliError(
+            'Database export is not available: it is not enabled yet, or this login cannot access the site (needs hosting.databaseRead).',
+            4,
+            'database_export_unavailable'
+        );
+    }
+    if (error.status === 403) {
+        return new CliError(`Database export is not allowed: ${error.message}`, 3, 'database_export_forbidden');
+    }
+    if (error.status === 409) {
+        const message = error.message;
+        if (/export is already in progress/i.test(message)) {
+            return new CliError(
+                'A database export is already running for this site. Wait for it to finish (its temporary credential expires within about 35 minutes), then try again.',
+                4,
+                'export_in_progress'
+            );
+        }
+        if (/maintenance/i.test(message)) {
+            return new CliError(
+                `Database export is unavailable while database maintenance runs: ${message}. Try again later.`,
+                4,
+                'database_maintenance'
+            );
+        }
+        const code = /active managed database/.test(message) ? 'no_database' : 'database_conflict';
+        return new CliError(`Database export is unavailable: ${message}`, 4, code);
+    }
+    return error;
+}

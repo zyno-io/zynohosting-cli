@@ -21,7 +21,9 @@ import {
     parseAutomationSite,
     parseAutomationSites,
     DatabaseAccess,
+    DatabaseExportSession,
     DatabaseSession,
+    parseDatabaseExportSession,
     parseDatabaseSession,
     DeployTokenInfo,
     PhpVersions,
@@ -95,6 +97,20 @@ export class ManagerClient {
             throw new CliError('Manager returned a database session without write access', 5, 'invalid_manager_response');
         }
         return session;
+    }
+
+    /**
+     * Starts a database export. Every call creates a temporary database user on the server, so this is never retried:
+     * not here, and not by callers.
+     */
+    async createDatabaseExport(siteRef: string): Promise<DatabaseExportSession> {
+        return parseDatabaseExportSession(
+            await requestJson(`${this.apiUrl}/v1/sites/${encodeURIComponent(siteRef)}/database-export`, {
+                method: 'POST',
+                timeoutMs: this.timeoutMs,
+                headers: { ...(await authorizationHeaders(this.credential)), Accept: 'application/json' }
+            })
+        );
     }
 
     async createAccessSession(siteRef: string, scopes: AgentAccessScope[], target: DeploymentTarget = 'production'): Promise<AccessSession> {
