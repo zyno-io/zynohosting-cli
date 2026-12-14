@@ -1,4 +1,4 @@
-import { constants, createWriteStream } from 'node:fs';
+import { constants, createWriteStream, rmSync } from 'node:fs';
 import { copyFile, link, lstat, mkdir, rename, rm, unlink } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { Transform } from 'node:stream';
@@ -140,6 +140,7 @@ async function downloadDump(session: DatabaseExportSession, destination: string,
         }
     });
 
+    const removeOnSignal = removeTemporaryOnSignal(temporary);
     try {
         try {
             await pipeline(response.body, tee, createWriteStream(temporary, { flags: 'wx', mode: 0o600 }));
@@ -183,9 +184,31 @@ async function downloadDump(session: DatabaseExportSession, destination: string,
         }
         return written;
     } finally {
+        removeOnSignal();
         verifier.destroy();
         await rm(temporary, { force: true }).catch(() => {});
     }
+}
+
+/**
+ * Deletes the partial dump if Ctrl-C or SIGTERM arrives mid-download. When nothing else listens for the signal, it is
+ * raised again so the process still ends the default way. Returns a function that removes the handlers.
+ */
+function removeTemporaryOnSignal(temporary: string): () => void {
+    const signals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+    const handlers = signals.map(signal => {
+        const handler = () => {
+            removeHandlers();
+            rmSync(temporary, { force: true });
+            if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
+        };
+        process.once(signal, handler);
+        return [signal, handler] as const;
+    });
+    const removeHandlers = () => {
+        for (const [signal, handler] of handlers) process.removeListener(signal, handler);
+    };
+    return removeHandlers;
 }
 
 /** The dump is dead: say whether it was the size limit or the connection. */

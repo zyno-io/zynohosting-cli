@@ -21,7 +21,7 @@ process.env.DISPLAY ||= ':0';
 const EXPORT_ID = '33333333-3333-4333-8333-333333333333';
 const DUMP = '-- MariaDB dump\nCREATE TABLE t (id int);\nINSERT INTO t VALUES (1);\n-- Dump completed on 2026-12-14 10:00:00\n';
 
-type DumpMode = 'trailer-complete' | 'marker-only' | 'trailer-error' | 'truncated' | 'no-marker' | 'unauthorized' | 'not-gzip';
+type DumpMode = 'trailer-complete' | 'marker-only' | 'trailer-error' | 'truncated' | 'stall' | 'no-marker' | 'unauthorized' | 'not-gzip';
 
 interface Mock {
     url: string;
@@ -33,6 +33,7 @@ interface Mock {
         failPost?: { status: number; body: unknown } | undefined;
         maxDownloadBytes?: number;
         authorization: string[];
+        stalled?: () => void;
     };
 }
 
@@ -79,6 +80,11 @@ async function mockServer(): Promise<Mock> {
             }
             const body = gzipSync(state.mode === 'no-marker' ? DUMP.replace('-- Dump completed', '-- Something else') : DUMP);
             response.setHeader('Content-Type', 'application/gzip');
+            if (state.mode === 'stall') {
+                response.write(body.subarray(0, Math.floor(body.length / 2)));
+                state.stalled = () => request.socket.destroy();
+                return;
+            }
             if (state.mode === 'truncated') {
                 response.write(body.subarray(0, Math.floor(body.length / 2)));
                 setTimeout(() => request.socket.destroy(), 20);
@@ -208,6 +214,35 @@ test('db export deletes the temporary file on a truncated stream, never retries,
         assert.deepEqual(await readdir(dir), ['site.sql.gz']);
         assert.equal(await readFile(output, 'utf8'), 'old');
     } finally {
+        mock.close();
+    }
+});
+
+test('db export deletes the temporary file when interrupted and removes its signal handlers afterward', async () => {
+    const mock = await mockServer();
+    const baseline = process.listenerCount('SIGINT');
+    // Stands in for another SIGINT listener, so the handler does not re-raise the signal and end the test run.
+    const keepAlive = () => {};
+    process.on('SIGINT', keepAlive);
+    try {
+        const dir = await tempDir();
+        const output = join(dir, 'site.sql.gz');
+        mock.state.mode = 'stall';
+        const running = exportDatabase('example.com', { ...common(mock), output });
+        const outcome = running.then(
+            () => 'resolved',
+            () => 'rejected'
+        );
+        for (let i = 0; i < 200 && (await readdir(dir)).length === 0; i++) await new Promise(resolve => setTimeout(resolve, 10));
+        assert.equal((await readdir(dir)).length, 1);
+        process.emit('SIGINT');
+        assert.deepEqual(await readdir(dir), []);
+        mock.state.stalled?.();
+        assert.equal(await outcome, 'rejected');
+        assert.deepEqual(await readdir(dir), []);
+        assert.equal(process.listenerCount('SIGINT'), baseline + 1);
+    } finally {
+        process.removeListener('SIGINT', keepAlive);
         mock.close();
     }
 });
