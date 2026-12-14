@@ -194,6 +194,64 @@ export interface DatabaseSession {
     /** When the session and its temporary database user are dropped. */
     sessionExpiresAt: string;
     database: { name: string };
+    /** What the session may do, when the manager says (older managers omit it and only open read sessions). */
+    access?: DatabaseAccess;
+}
+
+export type DatabaseAccess = 'read' | 'write';
+
+export const DATABASE_WRITE_LIMITS = {
+    defaultMaxAffectedRows: 1000,
+    maxAffectedRows: 100_000,
+    defaultTimeoutMs: 5000,
+    minTimeoutMs: 100,
+    maxTimeoutMs: 15_000
+} as const;
+
+export interface DatabasePlanRequest {
+    sql: string;
+    maxAffectedRows?: number;
+    timeoutMs?: number;
+    allowCascades?: boolean;
+}
+
+export interface DatabaseApplyRequest {
+    sql: string;
+    planToken: string;
+    timeoutMs?: number;
+}
+
+export interface DatabaseWarning {
+    level: string;
+    code: number;
+    message: string;
+}
+
+/** A cascading foreign key or a trigger, as the agent describes it: a name, or an object of named details. */
+export type DatabaseSideEffect = string | Record<string, string | number | boolean | null>;
+
+export interface DatabasePlanResult {
+    affectedRows: number;
+    /** Rows an UPDATE actually changed; absent for other statements. */
+    changedRows?: number;
+    statement: string;
+    warnings: DatabaseWarning[];
+    cascades: DatabaseSideEffect[];
+    triggers: DatabaseSideEffect[];
+    /** Explains how MySQL counted rows for INSERT ... ON DUPLICATE KEY UPDATE and REPLACE. */
+    countNote?: string;
+    planToken: string;
+    planExpiresAt: string;
+    elapsedMs: number;
+}
+
+export interface DatabaseApplyResult {
+    committed: true;
+    affectedRows: number;
+    changedRows?: number;
+    statement: string;
+    warnings: DatabaseWarning[];
+    elapsedMs: number;
 }
 
 export const DATABASE_QUERY_LIMITS = {
@@ -677,7 +735,84 @@ export function parseDatabaseSession(value: unknown): DatabaseSession {
         accessToken: string(object.accessToken, 'accessToken'),
         expiresAt: isoDate(object.expiresAt, 'expiresAt'),
         sessionExpiresAt: isoDate(object.sessionExpiresAt, 'sessionExpiresAt'),
-        database: { name: string(database.name, 'database.name') }
+        database: { name: string(database.name, 'database.name') },
+        ...(object.access === undefined
+            ? {}
+            : { access: object.access === 'read' || object.access === 'write' ? object.access : failInvalid('access') })
+    };
+}
+
+function optionalCount(value: unknown, field: string): number | undefined {
+    if (value === undefined || value === null) return undefined;
+    const result = integer(value, field);
+    if (result < 0) throw new CliError(`Invalid ${field}`, 5, 'invalid_agent_response');
+    return result;
+}
+
+function count(value: unknown, field: string): number {
+    const result = integer(value, field);
+    if (result < 0) throw new CliError(`Invalid ${field}`, 5, 'invalid_agent_response');
+    return result;
+}
+
+function databaseWarnings(value: unknown): DatabaseWarning[] {
+    const raw = value === undefined ? [] : array(value, 'warnings');
+    if (raw.length > 100) throw new CliError('Invalid warnings', 5, 'invalid_agent_response');
+    return raw.map((item, index) => {
+        const warning = record(item, `warnings[${index}]`);
+        return {
+            level: boundedText(warning.level, `warnings[${index}].level`, 64, true),
+            code: integer(warning.code, `warnings[${index}].code`),
+            message: boundedText(warning.message, `warnings[${index}].message`, DATABASE_RESPONSE_LIMITS.cell, true)
+        };
+    });
+}
+
+function databaseSideEffects(value: unknown, field: string): DatabaseSideEffect[] {
+    const raw = value === undefined ? [] : array(value, field);
+    if (raw.length > 1000) throw new CliError(`Invalid ${field}`, 5, 'invalid_agent_response');
+    return raw.map((item, index) => {
+        if (typeof item === 'string') return boundedText(item, `${field}[${index}]`, DATABASE_RESPONSE_LIMITS.name, true);
+        const object = record(item, `${field}[${index}]`);
+        const result: Record<string, string | number | boolean | null> = {};
+        for (const [key, entry] of Object.entries(object)) {
+            if (entry === null || typeof entry === 'number' || typeof entry === 'boolean') result[key] = entry;
+            else result[key] = boundedText(entry, `${field}[${index}].${key}`, DATABASE_RESPONSE_LIMITS.name, true);
+        }
+        return result;
+    });
+}
+
+export function parseDatabasePlanResult(value: unknown): DatabasePlanResult {
+    const object = record(value, 'database plan');
+    const changedRows = optionalCount(object.changedRows, 'changedRows');
+    const countNote =
+        object.countNote === undefined || object.countNote === null ? undefined : boundedText(object.countNote, 'countNote', 2000, true);
+    return {
+        affectedRows: count(object.affectedRows, 'affectedRows'),
+        ...(changedRows === undefined ? {} : { changedRows }),
+        statement: boundedText(object.statement, 'statement', 64, false),
+        warnings: databaseWarnings(object.warnings),
+        cascades: databaseSideEffects(object.cascades, 'cascades'),
+        triggers: databaseSideEffects(object.triggers, 'triggers'),
+        ...(countNote === undefined ? {} : { countNote }),
+        planToken: boundedText(object.planToken, 'planToken', 4096, false),
+        planExpiresAt: isoDate(object.planExpiresAt, 'planExpiresAt'),
+        elapsedMs: count(object.elapsedMs, 'elapsedMs')
+    };
+}
+
+export function parseDatabaseApplyResult(value: unknown): DatabaseApplyResult {
+    const object = record(value, 'database apply result');
+    if (object.committed !== true) throw new CliError('Invalid committed', 5, 'invalid_agent_response');
+    const changedRows = optionalCount(object.changedRows, 'changedRows');
+    return {
+        committed: true,
+        affectedRows: count(object.affectedRows, 'affectedRows'),
+        ...(changedRows === undefined ? {} : { changedRows }),
+        statement: boundedText(object.statement, 'statement', 64, false),
+        warnings: databaseWarnings(object.warnings),
+        elapsedMs: count(object.elapsedMs, 'elapsedMs')
     };
 }
 
@@ -878,6 +1013,10 @@ function indices(value: unknown, upperBound: number, field: string): number[] {
 function hashAlgorithm(value: unknown, field: string): HashAlgorithm {
     if (value !== 'xxh3-128' && value !== 'sha256') throw new CliError(`Invalid ${field}`, 5, 'invalid_agent_response');
     return value;
+}
+
+function failInvalid(field: string): never {
+    throw new CliError(`Invalid ${field}`, 5, 'invalid_manager_response');
 }
 
 function record(value: unknown, field: string): Record<string, unknown> {

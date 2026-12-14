@@ -149,7 +149,9 @@ test('an MCP process holding a deploy token can use only the deploy-token tools'
             ['search_files', { site: 'example.com', pattern: 'x' }],
             ['read_file', { site: 'example.com', path: 'index.html' }],
             ['db_schema', { site: 'example.com' }],
-            ['db_query', { site: 'example.com', sql: 'SELECT 1' }]
+            ['db_query', { site: 'example.com', sql: 'SELECT 1' }],
+            ['db_plan_write', { site: 'example.com', sql: 'DELETE FROM t LIMIT 1' }],
+            ['db_apply_write', { site: 'example.com', sql: 'DELETE FROM t LIMIT 1', planToken: 'tok' }]
         ] as const) {
             const result = await call(mcp.client, name, args as Record<string, unknown>);
             assert.equal(result.called.isError, true, name);

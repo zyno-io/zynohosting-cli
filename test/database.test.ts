@@ -7,16 +7,35 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { DatabaseClient, mapDatabaseSessionError } from '../src/api/database-client.js';
+import { DatabaseClient, mapDatabaseAgentError, mapDatabaseSessionError } from '../src/api/database-client.js';
 import { ManagerClient } from '../src/api/manager-client.js';
 import { createProgram } from '../src/cli.js';
-import { buildQueryRequest, formatQueryResult, formatSchema, renderCell } from '../src/commands/database.js';
+import {
+    applyDatabase,
+    buildApplyRequest,
+    buildPlanRequest,
+    buildQueryRequest,
+    execDatabase,
+    formatApplyResult,
+    formatPlan,
+    formatQueryResult,
+    formatSchema,
+    planDatabase,
+    renderCell
+} from '../src/commands/database.js';
 import { CliError, HttpError } from '../src/errors.js';
 import { DatabaseSessionCache } from '../src/mcp/database.js';
 import { AllowedLocalRoots } from '../src/mcp/local-paths.js';
 import { createHostingMcpServer } from '../src/mcp/server.js';
 import { DELEGABLE_PERMISSION_KEYS, PERMISSION_CAPABILITIES } from '../src/permissions.js';
-import { parseDatabaseQueryResult, parseDatabaseSchema, parseDatabaseSession, type DatabaseQueryResult } from '../src/protocol.js';
+import {
+    parseDatabaseApplyResult,
+    parseDatabasePlanResult,
+    parseDatabaseQueryResult,
+    parseDatabaseSchema,
+    parseDatabaseSession,
+    type DatabaseQueryResult
+} from '../src/protocol.js';
 
 process.env.DISPLAY ||= ':0';
 
@@ -47,16 +66,40 @@ function queryResult(extra: Partial<DatabaseQueryResult> = {}): DatabaseQueryRes
     };
 }
 
+function planResult(extra: Record<string, unknown> = {}) {
+    return {
+        affectedRows: 3,
+        changedRows: 2,
+        statement: 'UPDATE',
+        warnings: [{ level: 'Warning', code: 1265, message: 'Data truncated\u001b[31m' }],
+        cascades: [{ table: 'wp_postmeta', referencedTable: 'wp_posts', rule: 'CASCADE' }],
+        triggers: ['wp_audit_trigger'],
+        countNote: 'REPLACE counts deletes plus inserts.',
+        planToken: 'v1.1700000000.abc.3.1000.0.mac',
+        planExpiresAt: new Date(Date.now() + 600_000).toISOString(),
+        elapsedMs: 12,
+        ...extra
+    };
+}
+
 interface Mock {
     url: string;
     state: {
         sessions: number;
+        sessionBodies: string[];
+        sessionAccess: string[];
+        /** Make session responses lie about (or omit) the access they grant. */
+        sessionAccessOverride?: 'read' | 'none';
+        plans: unknown[];
+        applies: unknown[];
         revoked: string[];
         queries: unknown[];
         schemaTables: Array<string | null>;
         tokens: string[];
         failSession?: { status: number; body: unknown };
         failAgent?: { status: number; body: unknown };
+        /** Close the connection without answering apply. */
+        dropWrites?: boolean;
         rejectToken?: { token: string; status: number; body: unknown };
         expiresInMs: number;
     };
@@ -64,7 +107,18 @@ interface Mock {
 }
 
 async function mockServer(): Promise<Mock> {
-    const state: Mock['state'] = { sessions: 0, revoked: [], queries: [], schemaTables: [], tokens: [], expiresInMs: 15 * 60_000 };
+    const state: Mock['state'] = {
+        sessions: 0,
+        sessionBodies: [],
+        sessionAccess: [],
+        plans: [],
+        applies: [],
+        revoked: [],
+        queries: [],
+        schemaTables: [],
+        tokens: [],
+        expiresInMs: 15 * 60_000
+    };
     let tokenCounter = 0;
     const server = createServer(async (request, response) => {
         response.setHeader('Content-Type', 'application/json');
@@ -77,10 +131,15 @@ async function mockServer(): Promise<Mock> {
         if (url.pathname === '/v1/sites/example.com/database-sessions' && request.method === 'POST') {
             if (state.failSession) return fail(state.failSession);
             state.sessions++;
+            const rawBody = await text(request);
+            state.sessionBodies.push(rawBody);
+            const access = rawBody ? (JSON.parse(rawBody) as { access: string }).access : 'read';
+            state.sessionAccess.push(access);
             const token = `db-token-${++tokenCounter}`;
             response.statusCode = 201;
             response.end(
                 JSON.stringify({
+                    ...(state.sessionAccessOverride === 'none' ? {} : { access: state.sessionAccessOverride ?? access }),
                     sessionId: SESSION_ID,
                     endpoint: `http://127.0.0.1:${port}/database/v1`,
                     accessToken: token,
@@ -101,6 +160,19 @@ async function mockServer(): Promise<Mock> {
             if (state.rejectToken && auth === `Bearer ${state.rejectToken.token}`) return fail(state.rejectToken);
             if (state.failAgent) return fail(state.failAgent);
             response.end(JSON.stringify(queryResult()));
+        } else if (url.pathname === '/database/v1/plan' && request.method === 'POST') {
+            state.tokens.push(request.headers.authorization ?? '');
+            state.plans.push(JSON.parse(await text(request)));
+            if (state.failAgent) return fail(state.failAgent);
+            response.end(JSON.stringify(planResult()));
+        } else if (url.pathname === '/database/v1/apply' && request.method === 'POST') {
+            const auth = request.headers.authorization ?? '';
+            state.tokens.push(auth);
+            state.applies.push(JSON.parse(await text(request)));
+            if (state.dropWrites) return request.socket.destroy();
+            if (state.rejectToken && auth === `Bearer ${state.rejectToken.token}`) return fail(state.rejectToken);
+            if (state.failAgent) return fail(state.failAgent);
+            response.end(JSON.stringify({ committed: true, affectedRows: 3, changedRows: 2, statement: 'UPDATE', warnings: [], elapsedMs: 15 }));
         } else if (url.pathname === '/database/v1/schema' && request.method === 'GET') {
             state.tokens.push(request.headers.authorization ?? '');
             const table = url.searchParams.get('table');
@@ -489,6 +561,537 @@ test('db tools report an unavailable database clearly', async () => {
         const result = await mcp.call('db_schema', { site: 'example.com' });
         assert.equal(result.isError, true);
         assert.match(JSON.stringify(result), /does not support database queries yet/);
+    } finally {
+        await mcp.close();
+        mock.close();
+    }
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Writes
+// ---------------------------------------------------------------------------------------------------------------------
+
+function captureOutput() {
+    const out: string[] = [];
+    const err: string[] = [];
+    const originalOut = process.stdout.write;
+    const originalErr = process.stderr.write;
+    process.stdout.write = ((chunk: string | Uint8Array, ...rest: unknown[]) =>
+        typeof chunk === 'string'
+            ? (out.push(chunk), true)
+            : originalOut.call(process.stdout, chunk, ...(rest as []))) as typeof process.stdout.write;
+    process.stderr.write = ((chunk: string | Uint8Array, ...rest: unknown[]) =>
+        typeof chunk === 'string'
+            ? (err.push(chunk), true)
+            : originalErr.call(process.stderr, chunk, ...(rest as []))) as typeof process.stderr.write;
+    return {
+        out,
+        err,
+        restore: () => {
+            process.stdout.write = originalOut;
+            process.stderr.write = originalErr;
+        }
+    };
+}
+
+const UPDATE_SQL = "UPDATE wp_options SET option_value = 'x' WHERE option_name = 'blogname'";
+const PLAN_TOKEN = 'v1.1700000000.abc.3.1000.0.mac';
+
+test('hosting.databaseWrite is a delegable permission', () => {
+    assert((DELEGABLE_PERMISSION_KEYS as readonly string[]).includes('hosting.databaseWrite'));
+    assert.match(PERMISSION_CAPABILITIES['hosting.databaseWrite'], /INSERT, UPDATE, DELETE/);
+});
+
+test('write sessions send an access body only for write, require the echo, and read requests stay bodiless', async () => {
+    const mock = await mockServer();
+    try {
+        const manager = new ManagerClient(mock.url, { type: 'api-key', apiKey: 'secret' } as never);
+        const read = await manager.createDatabaseSession('example.com');
+        assert.equal(read.access, 'read');
+        const write = await manager.createDatabaseSession('example.com', 'write');
+        assert.equal(write.access, 'write');
+        assert.deepEqual(mock.state.sessionBodies, ['', '{"access":"write"}']);
+
+        // An old server ignores the body and opens a read session: refuse it rather than plan against it.
+        mock.state.sessionAccessOverride = 'read';
+        await assert.rejects(manager.createDatabaseSession('example.com', 'write'), /read database session where write access was requested/);
+        mock.state.sessionAccessOverride = 'none';
+        await assert.rejects(manager.createDatabaseSession('example.com', 'write'), /without write access/);
+        // A server without the field still serves reads.
+        assert.equal((await manager.createDatabaseSession('example.com')).access, undefined);
+    } finally {
+        mock.close();
+    }
+});
+
+test('the session cache keys on site and access', async () => {
+    const mock = await mockServer();
+    try {
+        const manager = new ManagerClient(mock.url, { type: 'api-key', apiKey: 'secret' } as never);
+        const cache = new DatabaseSessionCache();
+        const read = await cache.get(manager, 'example.com');
+        const write = await cache.get(manager, 'example.com', 'write');
+        assert.notEqual(read.accessToken, write.accessToken);
+        assert.deepEqual(mock.state.sessionAccess, ['read', 'write']);
+        assert.equal((await cache.get(manager, 'example.com', 'write')).accessToken, write.accessToken);
+        assert.equal((await cache.get(manager, 'example.com', 'read')).accessToken, read.accessToken);
+        assert.equal(mock.state.sessions, 2);
+        // Concurrent requests for the two accesses do not share a pending request.
+        const other = new DatabaseSessionCache();
+        await Promise.all([other.get(manager, 'example.com'), other.get(manager, 'example.com', 'write')]);
+        assert.equal(mock.state.sessions, 4);
+        // Forgetting one access leaves the other.
+        cache.forget(manager, 'example.com', 'write');
+        assert.equal((await cache.get(manager, 'example.com')).accessToken, read.accessToken);
+        assert.notEqual((await cache.get(manager, 'example.com', 'write')).accessToken, write.accessToken);
+    } finally {
+        mock.close();
+    }
+});
+
+test('parses plan and apply responses strictly', () => {
+    const plan = parseDatabasePlanResult(planResult());
+    assert.equal(plan.affectedRows, 3);
+    assert.equal(plan.changedRows, 2);
+    assert.equal(plan.warnings[0]!.code, 1265);
+    assert.deepEqual(plan.triggers, ['wp_audit_trigger']);
+    assert.equal(plan.cascades.length, 1);
+    const minimal = parseDatabasePlanResult({
+        affectedRows: 0,
+        statement: 'INSERT',
+        planToken: 't',
+        planExpiresAt: new Date().toISOString(),
+        elapsedMs: 1
+    });
+    assert.deepEqual([minimal.warnings, minimal.cascades, minimal.triggers, minimal.changedRows], [[], [], [], undefined]);
+    for (const bad of [
+        { ...planResult(), affectedRows: -1 },
+        { ...planResult(), affectedRows: 1.5 },
+        { ...planResult(), planToken: '' },
+        { ...planResult(), planExpiresAt: 'soon' },
+        { ...planResult(), warnings: [{ level: 'Warning', code: 'x', message: 'm' }] },
+        { ...planResult(), cascades: 'none' },
+        null
+    ]) {
+        assert.throws(() => parseDatabasePlanResult(bad), CliError);
+    }
+    const applied = parseDatabaseApplyResult({ committed: true, affectedRows: 3, changedRows: 2, statement: 'UPDATE', warnings: [], elapsedMs: 5 });
+    assert.equal(applied.committed, true);
+    assert.throws(() => parseDatabaseApplyResult({ committed: false, affectedRows: 3, statement: 'UPDATE', warnings: [], elapsedMs: 5 }), CliError);
+    assert.throws(() => parseDatabaseApplyResult({ affectedRows: 3, statement: 'UPDATE', elapsedMs: 5 }), CliError);
+    const session = {
+        sessionId: SESSION_ID,
+        endpoint: 'http://127.0.0.1:1/database/v1',
+        accessToken: 't',
+        expiresAt: new Date().toISOString(),
+        sessionExpiresAt: new Date().toISOString(),
+        database: { name: 'd' }
+    };
+    assert.equal(parseDatabaseSession({ ...session, access: 'write' }).access, 'write');
+    assert.throws(() => parseDatabaseSession({ ...session, access: 'admin' }), CliError);
+});
+
+test('validates plan and apply options', () => {
+    assert.deepEqual(buildPlanRequest(UPDATE_SQL, {}), { sql: UPDATE_SQL });
+    assert.deepEqual(buildPlanRequest(UPDATE_SQL, { maxAffectedRows: 50, timeoutMs: 2500, allowCascades: true }), {
+        sql: UPDATE_SQL,
+        maxAffectedRows: 50,
+        timeoutMs: 2500,
+        allowCascades: true
+    });
+    assert.throws(() => buildPlanRequest('  ', {}), /empty/);
+    assert.throws(() => buildPlanRequest(UPDATE_SQL, { maxAffectedRows: 100_001 }), /Max rows/);
+    assert.throws(() => buildPlanRequest(UPDATE_SQL, { timeoutMs: 15_001 }), /Timeout/);
+    assert.deepEqual(buildApplyRequest(UPDATE_SQL, 'tok', { timeoutMs: 100 }), { sql: UPDATE_SQL, planToken: 'tok', timeoutMs: 100 });
+    assert.throws(() => buildApplyRequest(UPDATE_SQL, '', {}), /plan token/);
+    assert.throws(() => buildApplyRequest(UPDATE_SQL, 'a b', {}), /plan token/);
+});
+
+test('DatabaseClient plan and apply post to /plan and /apply and parse the results', async () => {
+    const mock = await mockServer();
+    try {
+        const client = new DatabaseClient(`${mock.url}/database/v1`, 'tok');
+        const plan = await client.plan({ sql: UPDATE_SQL, maxAffectedRows: 10 });
+        assert.equal(plan.planToken, PLAN_TOKEN);
+        assert.deepEqual(mock.state.plans, [{ sql: UPDATE_SQL, maxAffectedRows: 10 }]);
+        const applied = await client.apply({ sql: UPDATE_SQL, planToken: plan.planToken });
+        assert.equal(applied.committed, true);
+        assert.deepEqual(mock.state.applies, [{ sql: UPDATE_SQL, planToken: plan.planToken }]);
+    } finally {
+        mock.close();
+    }
+});
+
+test('maps plan and apply errors to clear messages', () => {
+    const map = (status: number, code: string, message: string, context: 'plan' | 'apply', details: Record<string, unknown> = {}) =>
+        mapDatabaseAgentError(new HttpError(message, status, code, { code, message, ...details }), context) as CliError;
+    const sessionMap = (status: number, message: string) => mapDatabaseSessionError(new HttpError(message, status), 'write') as CliError;
+
+    const unavailable = sessionMap(404, 'Not Found');
+    assert.equal(unavailable.code, 'database_write_unavailable');
+    assert.match(unavailable.message, /writes are not available/);
+    assert.equal((mapDatabaseSessionError(new HttpError('Not Found', 404)) as CliError).code, 'database_unavailable');
+    const restricted = sessionMap(409, 'database writes are restricted by the storage quota');
+    assert.equal(restricted.code, 'database_writes_restricted');
+    assert.match(restricted.message, /storage quota/);
+    assert.equal(sessionMap(409, 'site does not have an active managed database').code, 'no_database');
+    assert.match(sessionMap(409, 'database maintenance is already running').message, /writes are unavailable/);
+
+    const notAllowed = map(400, 'statement_not_allowed', 'SELECT is not a write', 'plan');
+    assert.equal(notAllowed.code, 'statement_not_allowed');
+    assert.match(notAllowed.message, /INSERT, UPDATE, DELETE, and REPLACE/);
+    assert.doesNotMatch(notAllowed.message, /read-only/);
+
+    const tables = map(400, 'non_transactional_tables', 'tables are not InnoDB', 'plan', { tables: ['wp_old', 'wp_legacy'] });
+    assert.equal(tables.code, 'non_transactional_tables');
+    assert.match(tables.message, /wp_old; wp_legacy/);
+
+    const cascades = map(400, 'cascades_present', 'cascades and triggers exist', 'plan', {
+        cascades: [{ table: 'wp_postmeta', rule: 'CASCADE' }],
+        triggers: ['audit_trg']
+    });
+    assert.equal(cascades.code, 'cascades_present');
+    assert.match(cascades.message, /wp_postmeta/);
+    assert.match(cascades.message, /audit_trg/);
+    assert.match(cascades.message, /--allow-cascades/);
+    assert.match(cascades.message, /allowCascades/);
+
+    assert.match(map(400, 'statement_too_broad', 'estimated rows exceed the limit', 'plan', { estimatedRows: 90000 }).message, /about 90000/);
+    assert.equal(map(400, 'statement_too_broad', 'x', 'plan').code, 'statement_too_broad');
+    const tooMany = map(422, 'too_many_rows', 'over the limit', 'plan', { affectedRows: 5000 });
+    assert.equal(tooMany.code, 'too_many_rows');
+    assert.match(tooMany.message, /5000 rows/);
+    assert.equal(map(409, 'affected_rows_changed', 'planned 3, got 4', 'apply').code, 'affected_rows_changed');
+    assert.match(map(409, 'affected_rows_changed', 'planned 3, got 4', 'apply').message, /rolled back/);
+    assert.equal(map(409, 'plan_stale', 'triggers changed', 'apply').code, 'plan_stale');
+    const token = map(400, 'invalid_plan_token', 'expired', 'apply');
+    assert.equal(token.code, 'invalid_plan_token');
+    assert.match(token.message, /plan the statement again/i);
+
+    const unknown = map(502, 'apply_outcome_unknown', 'commit lost', 'apply');
+    assert.equal(unknown.code, 'apply_outcome_unknown');
+    assert.match(unknown.message, /may or may not have been applied/);
+    assert.match(unknown.message, /query before/i);
+    assert.doesNotMatch(unknown.message, /cancel/i);
+
+    for (const context of ['plan', 'apply'] as const) {
+        const timeout = map(504, 'query_timeout', 'timed out', context);
+        assert.equal(timeout.code, 'query_timeout');
+        assert.match(timeout.message, /timed out and was not applied/);
+        assert.doesNotMatch(timeout.message, /cancel/i);
+    }
+    assert.match((mapDatabaseAgentError(new HttpError('slow', 504), 'apply') as CliError).message, /not applied/);
+    // Reads keep their wording.
+    assert.match((mapDatabaseAgentError(new HttpError('x', 504, 'query_timeout')) as CliError).message, /cancelled/);
+
+    // Anything ambiguous during apply is an unknown outcome; during plan it is an ordinary failure.
+    for (const error of [
+        new HttpError('Request failed: socket hang up', 0, 'network_error'),
+        new HttpError('Request timed out: /database/v1/apply', 408, 'request_timeout'),
+        new HttpError('bad gateway', 502, 'bad_gateway'),
+        new HttpError('oops', 500, 'internal_error'),
+        new HttpError('Server returned invalid JSON', 200, 'invalid_json_response'),
+        new CliError('Invalid affectedRows', 5, 'invalid_agent_response')
+    ]) {
+        assert.equal((mapDatabaseAgentError(error, 'apply') as CliError).code, 'apply_outcome_unknown', error.message);
+    }
+    assert.equal((mapDatabaseAgentError(new HttpError('Request failed', 0, 'network_error'), 'plan') as CliError).code, 'network_error');
+    // A connect failure before the statement is definite.
+    assert.equal(
+        (mapDatabaseAgentError(new HttpError('connect failed', 502, 'database_connect_failed', { mysqlCode: 'ECONNREFUSED' }), 'apply') as CliError)
+            .code,
+        'database_connect_failed'
+    );
+    assert.equal(
+        (mapDatabaseAgentError(new HttpError('denied', 502, 'database_error', { mysqlCode: 'ER_ACCESS_DENIED_ERROR' }), 'apply') as CliError).code,
+        'database_session_expired'
+    );
+});
+
+test('plan output shows counts, warnings, cascades, triggers, notes, and the exact apply command', async () => {
+    const mock = await mockServer();
+    const capture = captureOutput();
+    try {
+        const common = { apiUrl: mock.url, apiKey: 'secret' };
+        const sql = "UPDATE t SET a = 'it''s' WHERE id = 1";
+        await planDatabase('example.com', { ...common, sql, maxRows: 20, queryTimeoutSeconds: 2.5, allowCascades: true });
+        const text = capture.out.join('');
+        assert.match(text, /UPDATE would affect 3 rows matched, 2 changed/);
+        assert.match(text, /Warning 1265: Data truncated/);
+        assert.match(text, /Cascading foreign keys/);
+        assert.match(text, /table=wp_postmeta referencedTable=wp_posts rule=CASCADE/);
+        assert.match(text, /Triggers/);
+        assert.match(text, /wp_audit_trigger/);
+        assert.match(text, /Note: REPLACE counts deletes plus inserts/);
+        assert.match(text, /Nothing was changed/);
+        assert(
+            text.includes(
+                `zynohosting db apply 'example.com' --sql 'UPDATE t SET a = '\\''it'\\'''\\''s'\\'' WHERE id = 1' --plan-token '${PLAN_TOKEN}' --timeout 2.5`
+            ),
+            text
+        );
+        assert(!text.includes('\u001b'));
+        assert.deepEqual(mock.state.plans[0], { sql, maxAffectedRows: 20, timeoutMs: 2500, allowCascades: true });
+        assert.deepEqual(mock.state.sessionAccess, ['write']);
+
+        capture.out.length = 0;
+        const dir = await mkdtemp(join(tmpdir(), 'zynohosting-sql-'));
+        const file = join(dir, 'fix.sql');
+        await writeFile(file, UPDATE_SQL);
+        await planDatabase('example.com', { ...common, file, json: true });
+        assert.equal(JSON.parse(capture.out.join('')).planToken, PLAN_TOKEN);
+        assert.equal((mock.state.plans[1] as { sql: string }).sql, UPDATE_SQL);
+        capture.out.length = 0;
+        await planDatabase('example.com', { ...common, file });
+        assert(capture.out.join('').includes(`--file '${file}' --plan-token`));
+
+        await assert.rejects(planDatabase('example.com', { ...common }), /exactly one of --sql or --file/);
+        await assert.rejects(planDatabase('example.com', { ...common, sql: UPDATE_SQL, file }), /exactly one of --sql or --file/);
+        await assert.rejects(planDatabase('example.com', { ...common, file: join(dir, 'missing.sql') }), /Cannot read SQL file/);
+        const bare = parseDatabasePlanResult(planResult({ cascades: [], triggers: [], countNote: undefined, changedRows: undefined }));
+        assert.match(formatPlan(bare), /would affect 3 rows matched \(/);
+        assert.match(
+            formatApplyResult({ committed: true, affectedRows: 1, statement: 'DELETE', warnings: [], elapsedMs: 3 }),
+            /Applied and committed: DELETE affected 1 row matched/
+        );
+    } finally {
+        capture.restore();
+        mock.close();
+    }
+});
+
+test('db plan and db apply run through the CLI program with a write session', async () => {
+    const mock = await mockServer();
+    const capture = captureOutput();
+    try {
+        const run = (...args: string[]) => createProgram().parseAsync(['--api-url', mock.url, '--api-key', 'secret', ...args], { from: 'user' });
+        await run('db', 'plan', 'example.com', '--sql', UPDATE_SQL, '--max-rows', '20', '--timeout', '2.5', '--allow-cascades');
+        assert.deepEqual(mock.state.plans[0], { sql: UPDATE_SQL, maxAffectedRows: 20, timeoutMs: 2500, allowCascades: true });
+        await run('db', 'apply', 'example.com', '--sql', UPDATE_SQL, '--plan-token', 'tok', '--timeout', '3', '--json');
+        assert.deepEqual(mock.state.applies[0], { sql: UPDATE_SQL, planToken: 'tok', timeoutMs: 3000 });
+        assert.equal(JSON.parse(capture.out.at(-1)!).committed, true);
+        assert.deepEqual(mock.state.sessionAccess, ['write', 'write']);
+        await assert.rejects(run('db', 'apply', 'example.com', '--sql', UPDATE_SQL), /--plan-token is required/);
+        assert.equal(mock.state.applies.length, 1);
+        mock.state.failSession = { status: 404, body: { message: 'Not Found' } };
+        await assert.rejects(run('db', 'plan', 'example.com', '--sql', UPDATE_SQL), /writes are not available/);
+        mock.state.failSession = { status: 409, body: { message: 'database writes are restricted by the storage quota' } };
+        await assert.rejects(run('db', 'exec', 'example.com', '--sql', UPDATE_SQL, '--yes'), /writes are restricted/);
+    } finally {
+        capture.restore();
+        mock.close();
+    }
+});
+
+test('db exec plans, confirms, and applies; --yes skips the prompt; non-interactive use is refused', async () => {
+    const mock = await mockServer();
+    const capture = captureOutput();
+    try {
+        const common = { apiUrl: mock.url, apiKey: 'secret', sql: UPDATE_SQL };
+
+        // --yes applies the token from the plan without asking.
+        const yes = await execDatabase('example.com', { ...common, yes: true, interactive: false });
+        assert.equal(yes.result?.committed, true);
+        assert.deepEqual(mock.state.applies.at(-1), { sql: UPDATE_SQL, planToken: yes.plan.planToken });
+        assert.match(capture.out.join(''), /would affect 3 rows matched/);
+        assert.match(capture.out.join(''), /Applied and committed/);
+        assert(!capture.out.join('').includes('zynohosting db apply'), 'exec does not print the apply command');
+
+        // Confirmed on a terminal.
+        let prompts = 0;
+        const confirmed = await execDatabase('example.com', { ...common, interactive: true, confirm: async () => (prompts++, true) });
+        assert.equal(prompts, 1);
+        assert.equal(confirmed.result?.committed, true);
+        assert.equal(mock.state.applies.length, 2);
+
+        // Declined: planned, never applied.
+        const declined = await execDatabase('example.com', { ...common, interactive: true, confirm: async () => (prompts++, false) });
+        assert.equal(declined.result, undefined);
+        assert.equal(mock.state.plans.length, 3);
+        assert.equal(mock.state.applies.length, 2);
+        assert.match(capture.err.join(''), /nothing was changed/);
+
+        // No terminal and no --yes: refuse before touching the server.
+        const sessionsBefore = mock.state.sessions;
+        await assert.rejects(
+            execDatabase('example.com', { ...common, interactive: false }),
+            (error: unknown) =>
+                error instanceof CliError && error.code === 'confirmation_required' && /db plan/.test(error.message) && /--yes/.test(error.message)
+        );
+        await assert.rejects(execDatabase('example.com', { ...common, interactive: true, json: true }), /--yes/);
+        assert.equal(mock.state.sessions, sessionsBefore);
+
+        // --json with --yes emits plan and result together.
+        capture.out.length = 0;
+        await execDatabase('example.com', { ...common, yes: true, json: true });
+        const json = JSON.parse(capture.out.join(''));
+        assert.equal(json.plan.planToken, PLAN_TOKEN);
+        assert.equal(json.result.committed, true);
+
+        // A refused plan stops before apply.
+        mock.state.failAgent = { status: 400, body: { code: 'cascades_present', message: 'cascades exist', cascades: ['fk_a'] } };
+        const appliesBefore = mock.state.applies.length;
+        await assert.rejects(execDatabase('example.com', { ...common, yes: true }), /--allow-cascades/);
+        assert.equal(mock.state.applies.length, appliesBefore);
+    } finally {
+        capture.restore();
+        mock.close();
+    }
+});
+
+test('apply is never retried, whatever the failure', async () => {
+    const mock = await mockServer();
+    const capture = captureOutput();
+    try {
+        const common = { apiUrl: mock.url, apiKey: 'secret', sql: UPDATE_SQL, planToken: 'tok' };
+        for (const [failure, code] of [
+            [{ status: 502, body: { code: 'database_error', message: 'denied', mysqlCode: 'ER_ACCESS_DENIED_ERROR' } }, 'database_session_expired'],
+            [{ status: 401, body: { code: 'invalid_token', message: 'expired' } }, 'database_session_expired'],
+            [{ status: 502, body: { code: 'apply_outcome_unknown', message: 'commit lost' } }, 'apply_outcome_unknown'],
+            [{ status: 502, body: { message: 'bad gateway' } }, 'apply_outcome_unknown'],
+            [{ status: 429, body: { code: 'query_busy', message: 'busy' } }, 'query_busy']
+        ] as const) {
+            mock.state.failAgent = failure;
+            const before = mock.state.applies.length;
+            await assert.rejects(applyDatabase('example.com', common), (error: unknown) => error instanceof CliError && error.code === code);
+            assert.equal(mock.state.applies.length, before + 1, `one attempt for ${code}`);
+        }
+        delete mock.state.failAgent;
+        mock.state.dropWrites = true;
+        const before = mock.state.applies.length;
+        await assert.rejects(
+            applyDatabase('example.com', common),
+            (error: unknown) => error instanceof CliError && error.code === 'apply_outcome_unknown'
+        );
+        assert.equal(mock.state.applies.length, before + 1);
+    } finally {
+        capture.restore();
+        mock.close();
+    }
+});
+
+test('db_plan_write and db_apply_write describe themselves, use write sessions, and never retry apply', async () => {
+    const mock = await mockServer();
+    const mcp = await connectMcp(mock);
+    try {
+        const tools = (await mcp.client.listTools()).tools;
+        const plan = tools.find(tool => tool.name === 'db_plan_write')!;
+        const apply = tools.find(tool => tool.name === 'db_apply_write')!;
+        assert.equal(plan.annotations?.readOnlyHint, false);
+        assert.equal(plan.annotations?.destructiveHint, false);
+        assert.equal(apply.annotations?.readOnlyHint, false);
+        assert.equal(apply.annotations?.destructiveHint, true);
+        assert.deepEqual(plan.inputSchema.required, ['site', 'sql']);
+        assert.deepEqual(Object.keys(plan.inputSchema.properties!).sort(), [
+            'account',
+            'allowCascades',
+            'maxAffectedRows',
+            'site',
+            'sql',
+            'tenant',
+            'timeoutMs'
+        ]);
+        assert.deepEqual(apply.inputSchema.required, ['site', 'sql', 'planToken']);
+        assert.deepEqual(Object.keys(apply.inputSchema.properties!).sort(), ['account', 'planToken', 'site', 'sql', 'tenant', 'timeoutMs']);
+        assert.match(apply.description!, /never retry/i);
+        assert.match(apply.description!, /apply_outcome_unknown/);
+
+        // Read tools keep using read sessions; plan and apply share one write session.
+        await mcp.call('db_query', { site: 'example.com', sql: 'SELECT 1' });
+        const planned = await mcp.call('db_plan_write', {
+            site: 'example.com',
+            sql: UPDATE_SQL,
+            maxAffectedRows: 10,
+            timeoutMs: 3000,
+            allowCascades: true
+        });
+        assert.equal(planned.isError, undefined, JSON.stringify(planned));
+        assert.equal(planned.structuredContent?.affectedRows, 3);
+        assert.deepEqual(mock.state.plans[0], { sql: UPDATE_SQL, maxAffectedRows: 10, timeoutMs: 3000, allowCascades: true });
+        const applied = await mcp.call('db_apply_write', {
+            site: 'example.com',
+            sql: UPDATE_SQL,
+            planToken: planned.structuredContent!.planToken,
+            timeoutMs: 3000
+        });
+        assert.equal(applied.isError, undefined, JSON.stringify(applied));
+        assert.equal(applied.structuredContent?.committed, true);
+        assert.deepEqual(mock.state.applies[0], { sql: UPDATE_SQL, planToken: PLAN_TOKEN, timeoutMs: 3000 });
+        assert.deepEqual(mock.state.sessionAccess, ['read', 'write']);
+        assert.equal(mock.state.sessions, 2);
+
+        // Invalid input is refused before any request.
+        const invalid = await mcp.call('db_plan_write', { site: 'example.com', sql: UPDATE_SQL, maxAffectedRows: 100_001 });
+        assert.equal(invalid.isError, true);
+        assert.equal(mock.state.plans.length, 1);
+
+        // A rejected token on plan is retried once with a fresh write session; on apply it never is.
+        mock.state.rejectToken = { token: 'db-token-2', status: 401, body: { code: 'invalid_token', message: 'expired' } };
+        const appliesAtStart = mock.state.applies.length;
+        const rejectedApply = await mcp.call('db_apply_write', { site: 'example.com', sql: UPDATE_SQL, planToken: 'tok' });
+        assert.equal(rejectedApply.isError, true);
+        assert.equal(mock.state.applies.length, appliesAtStart + 1, 'one attempt, no retry');
+        assert.equal(mock.state.sessions, 2, 'no automatic new session and retry');
+
+        // The rejected session is forgotten, so the next plan opens a new write session.
+        delete mock.state.rejectToken;
+        const replanned = await mcp.call('db_plan_write', { site: 'example.com', sql: UPDATE_SQL });
+        assert.equal(replanned.isError, undefined, JSON.stringify(replanned));
+        assert.equal(mock.state.sessions, 3);
+        assert.equal(mock.state.sessionAccess.at(-1), 'write');
+
+        mock.state.failAgent = { status: 502, body: { code: 'apply_outcome_unknown', message: 'commit lost' } };
+        const unknown = await mcp.call('db_apply_write', { site: 'example.com', sql: UPDATE_SQL, planToken: 'tok' });
+        assert.equal(unknown.isError, true);
+        assert.match(JSON.stringify(unknown), /may or may not have been applied/);
+        assert.doesNotMatch(JSON.stringify(unknown), /cancel/i);
+        assert.equal(mock.state.applies.length, appliesAtStart + 2);
+        delete mock.state.failAgent;
+
+        mock.state.dropWrites = true;
+        const dropped = await mcp.call('db_apply_write', { site: 'example.com', sql: UPDATE_SQL, planToken: 'tok' });
+        assert.equal(dropped.isError, true);
+        assert.match(JSON.stringify(dropped), /may or may not have been applied/);
+        assert.equal(mock.state.applies.length, appliesAtStart + 3);
+    } finally {
+        await mcp.close();
+        mock.close();
+    }
+});
+
+test('a rejected write-plan token is retried once with a fresh write session', async () => {
+    const mock = await mockServer();
+    const mcp = await connectMcp(mock);
+    try {
+        await mcp.call('db_plan_write', { site: 'example.com', sql: UPDATE_SQL });
+        // Plan requests are not subject to the apply rule: the dry run is safe to repeat. The mock rejects only apply tokens,
+        // so expire the token through a 401 on plan instead.
+        mock.state.failAgent = { status: 401, body: { code: 'invalid_token', message: 'expired' } };
+        const failed = await mcp.call('db_plan_write', { site: 'example.com', sql: UPDATE_SQL });
+        assert.equal(failed.isError, true);
+        assert.equal(mock.state.plans.length, 3, 'initial plan, the 401, and exactly one retry');
+        assert.equal(mock.state.sessions, 2);
+    } finally {
+        await mcp.close();
+        mock.close();
+    }
+});
+
+test('the server instructions require plan, user agreement, no apply retries, and a db_query check', async () => {
+    const mock = await mockServer();
+    const mcp = await connectMcp(mock);
+    try {
+        const instructions = mcp.client.getInstructions() ?? '';
+        assert.match(instructions, /db_plan_write/);
+        assert.match(instructions, /affected-row count and any cascades or triggers/);
+        assert.match(instructions, /call db_apply_write only after they agree/);
+        assert.match(instructions, /Never retry db_apply_write/);
+        assert.match(instructions, /apply_outcome_unknown/);
+        assert.match(instructions, /check with db_query first/);
+        // The existing instructions are intact.
+        assert.match(instructions, /db_schema first, then a LIMITed read-only db_query/);
+        assert.match(instructions, /plan_deploy and present its operations/);
+        assert.match(instructions, /Saved logins/);
     } finally {
         await mcp.close();
         mock.close();

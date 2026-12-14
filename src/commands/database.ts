@@ -1,11 +1,21 @@
+import { readFile } from 'node:fs/promises';
+
 import { DatabaseClient, mapDatabaseSessionError } from '../api/database-client.js';
 import { ManagerClient } from '../api/manager-client.js';
 import { ConfigOverrides } from '../config.js';
 import { CliError } from '../errors.js';
-import { formatBytes, stripControlCharacters } from '../output.js';
+import { formatBytes, Output, stripControlCharacters } from '../output.js';
 import {
     DATABASE_QUERY_LIMITS,
+    DATABASE_WRITE_LIMITS,
+    DatabaseAccess,
+    DatabaseApplyRequest,
+    DatabaseApplyResult,
     DatabaseCell,
+    DatabasePlanRequest,
+    DatabasePlanResult,
+    DatabaseSideEffect,
+    DatabaseWarning,
     DatabaseQueryRequest,
     DatabaseQueryResult,
     DatabaseSchemaTableDetail,
@@ -69,13 +79,14 @@ export async function withDatabaseSession<T>(
     manager: ManagerClient,
     siteRef: string,
     requestTimeoutMs: number,
-    use: (client: DatabaseClient, session: DatabaseSession) => Promise<T>
+    use: (client: DatabaseClient, session: DatabaseSession) => Promise<T>,
+    access: DatabaseAccess = 'read'
 ): Promise<T> {
     let session: DatabaseSession;
     try {
-        session = await manager.createDatabaseSession(siteRef);
+        session = await manager.createDatabaseSession(siteRef, access);
     } catch (error) {
-        throw mapDatabaseSessionError(error);
+        throw mapDatabaseSessionError(error, access);
     }
     return use(new DatabaseClient(session.endpoint, session.accessToken, requestTimeoutMs), session);
 }
@@ -110,6 +121,188 @@ export async function schemaDatabase(
         process.stderr.write(output.stderr);
     }
     return result;
+}
+
+export interface WriteDatabaseOptions extends DatabaseCommandOptions {
+    /** SQL text from `--sql`. */
+    sql?: string;
+    /** Path of a file holding the SQL from `--file` (`-` reads standard input). */
+    file?: string;
+    /** Most rows the write may match. */
+    maxRows?: number;
+    /** Time the statement may run, in seconds. */
+    queryTimeoutSeconds?: number;
+    allowCascades?: boolean;
+}
+
+export interface ApplyDatabaseOptions extends WriteDatabaseOptions {
+    planToken?: string;
+}
+
+export interface ExecDatabaseOptions extends WriteDatabaseOptions {
+    yes?: boolean;
+    /** Override the terminal check and prompt (for tests and embedders). */
+    interactive?: boolean;
+    confirm?: () => Promise<boolean>;
+}
+
+const invalidWrite = (message: string) => new CliError(message, 2, 'invalid_query');
+
+function validateSql(sql: string): void {
+    if (!sql.trim()) throw invalidWrite('SQL must not be empty');
+    if (Buffer.byteLength(sql) > DATABASE_QUERY_LIMITS.sqlBytes) throw invalidWrite(`SQL must be at most ${DATABASE_QUERY_LIMITS.sqlBytes} bytes`);
+    if (sql.includes('\0')) throw invalidWrite('SQL must not contain NUL');
+}
+
+function writeTimeoutMs(timeoutSeconds: number | undefined): number | undefined {
+    if (timeoutSeconds === undefined) return undefined;
+    const timeoutMs = Math.round(timeoutSeconds * 1000);
+    if (!Number.isFinite(timeoutMs) || timeoutMs < DATABASE_WRITE_LIMITS.minTimeoutMs || timeoutMs > DATABASE_WRITE_LIMITS.maxTimeoutMs) {
+        throw invalidWrite('Timeout must be between 0.1 and 15 seconds');
+    }
+    return timeoutMs;
+}
+
+/** Validate and convert `db plan` options to the agent request. */
+export function buildPlanRequest(
+    sql: string,
+    options: { maxAffectedRows?: number | undefined; timeoutMs?: number | undefined; allowCascades?: boolean | undefined }
+): DatabasePlanRequest {
+    validateSql(sql);
+    if (
+        options.maxAffectedRows !== undefined &&
+        (!Number.isInteger(options.maxAffectedRows) || options.maxAffectedRows < 1 || options.maxAffectedRows > DATABASE_WRITE_LIMITS.maxAffectedRows)
+    ) {
+        throw invalidWrite(`Max rows must be 1–${DATABASE_WRITE_LIMITS.maxAffectedRows}`);
+    }
+    if (
+        options.timeoutMs !== undefined &&
+        (!Number.isInteger(options.timeoutMs) ||
+            options.timeoutMs < DATABASE_WRITE_LIMITS.minTimeoutMs ||
+            options.timeoutMs > DATABASE_WRITE_LIMITS.maxTimeoutMs)
+    ) {
+        throw invalidWrite(`Timeout must be ${DATABASE_WRITE_LIMITS.minTimeoutMs}–${DATABASE_WRITE_LIMITS.maxTimeoutMs} ms`);
+    }
+    return {
+        sql,
+        ...(options.maxAffectedRows !== undefined ? { maxAffectedRows: options.maxAffectedRows } : {}),
+        ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+        ...(options.allowCascades ? { allowCascades: true } : {})
+    };
+}
+
+/** Validate and convert `db apply` options to the agent request. */
+export function buildApplyRequest(sql: string, planToken: string, options: { timeoutMs?: number | undefined }): DatabaseApplyRequest {
+    validateSql(sql);
+    if (!planToken.trim() || planToken.length > 4096 || /\s/.test(planToken)) throw invalidWrite('The plan token is missing or malformed');
+    if (
+        options.timeoutMs !== undefined &&
+        (!Number.isInteger(options.timeoutMs) ||
+            options.timeoutMs < DATABASE_WRITE_LIMITS.minTimeoutMs ||
+            options.timeoutMs > DATABASE_WRITE_LIMITS.maxTimeoutMs)
+    ) {
+        throw invalidWrite(`Timeout must be ${DATABASE_WRITE_LIMITS.minTimeoutMs}–${DATABASE_WRITE_LIMITS.maxTimeoutMs} ms`);
+    }
+    return { sql, planToken, ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}) };
+}
+
+/** The statement from `--sql` or `--file`; exactly one is required. */
+export async function readWriteSql(options: { sql?: string | undefined; file?: string | undefined }): Promise<string> {
+    if ((options.sql === undefined) === (options.file === undefined)) throw invalidWrite('Give the statement with exactly one of --sql or --file');
+    if (options.sql !== undefined) return options.sql;
+    const file = options.file!;
+    try {
+        if (file === '-') {
+            const chunks: Buffer[] = [];
+            for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk as Buffer));
+            return Buffer.concat(chunks).toString('utf8');
+        }
+        return (await readFile(file, 'utf8')).replace(/^\uFEFF/, '');
+    } catch (error) {
+        throw new CliError(`Cannot read SQL file ${file}: ${error instanceof Error ? error.message : String(error)}`, 2, 'invalid_input');
+    }
+}
+
+function writeRequestTimeout(timeoutMs: number | undefined): number {
+    return (timeoutMs ?? DATABASE_WRITE_LIMITS.defaultTimeoutMs) + 15_000;
+}
+
+async function runPlan(siteRef: string, sql: string, options: WriteDatabaseOptions, manager: ManagerClient): Promise<DatabasePlanResult> {
+    const request = buildPlanRequest(sql, {
+        maxAffectedRows: options.maxRows,
+        timeoutMs: writeTimeoutMs(options.queryTimeoutSeconds),
+        allowCascades: options.allowCascades
+    });
+    return withDatabaseSession(manager, siteRef, writeRequestTimeout(request.timeoutMs), client => client.plan(request), 'write');
+}
+
+async function runApply(siteRef: string, sql: string, planToken: string, timeoutSeconds: number | undefined, manager: ManagerClient) {
+    const request = buildApplyRequest(sql, planToken, { timeoutMs: writeTimeoutMs(timeoutSeconds) });
+    return withDatabaseSession(manager, siteRef, writeRequestTimeout(request.timeoutMs), client => client.apply(request), 'write');
+}
+
+export async function planDatabase(siteRef: string, options: WriteDatabaseOptions): Promise<DatabasePlanResult> {
+    const sql = await readWriteSql(options);
+    const manager = await managerClient(options, 30_000);
+    const plan = await runPlan(siteRef, sql, options, manager);
+    if (options.json) process.stdout.write(`${JSON.stringify(plan)}\n`);
+    else process.stdout.write(formatPlan(plan, applyCommand(siteRef, options, plan.planToken)));
+    return plan;
+}
+
+export async function applyDatabase(siteRef: string, options: ApplyDatabaseOptions): Promise<DatabaseApplyResult> {
+    const sql = await readWriteSql(options);
+    if (!options.planToken) throw invalidWrite('--plan-token is required; run `db plan` first');
+    const manager = await managerClient(options, 30_000);
+    const result = await runApply(siteRef, sql, options.planToken, options.queryTimeoutSeconds, manager);
+    if (options.json) process.stdout.write(`${JSON.stringify(result)}\n`);
+    else process.stdout.write(formatApplyResult(result));
+    return result;
+}
+
+/** Plan, show, confirm, and apply in one go. Interactive unless `--yes`. */
+export async function execDatabase(
+    siteRef: string,
+    options: ExecDatabaseOptions
+): Promise<{ plan: DatabasePlanResult; result?: DatabaseApplyResult }> {
+    const sql = await readWriteSql(options);
+    const interactive = options.interactive ?? Boolean(process.stdin.isTTY);
+    if (!options.yes && (!interactive || options.json)) {
+        throw new CliError(
+            'db exec needs a terminal to ask for confirmation. Pass --yes to apply without asking, or run `db plan` and then `db apply --plan-token`.',
+            2,
+            'confirmation_required'
+        );
+    }
+    const manager = await managerClient(options, 30_000);
+    const plan = await runPlan(siteRef, sql, options, manager);
+    if (!options.json) process.stdout.write(formatPlan(plan));
+    if (!options.yes) {
+        const confirmed = await (options.confirm ?? (() => new Output(false).confirm()))();
+        if (!confirmed) {
+            process.stderr.write('Cancelled; nothing was changed.\n');
+            return { plan };
+        }
+    }
+    const result = await runApply(siteRef, sql, plan.planToken, options.queryTimeoutSeconds, manager);
+    if (options.json) process.stdout.write(`${JSON.stringify({ plan, result })}\n`);
+    else process.stdout.write(formatApplyResult(result));
+    return { plan, result };
+}
+
+function shellQuote(value: string): string {
+    return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+function applyCommand(siteRef: string, options: WriteDatabaseOptions, planToken: string): string {
+    const source =
+        options.file !== undefined
+            ? options.file === '-'
+                ? '--file -'
+                : `--file ${shellQuote(options.file)}`
+            : `--sql ${shellQuote(options.sql ?? '')}`;
+    const timeout = options.queryTimeoutSeconds !== undefined ? ` --timeout ${options.queryTimeoutSeconds}` : '';
+    return `zynohosting db apply ${shellQuote(siteRef)} ${source} --plan-token ${shellQuote(planToken)}${timeout}`;
 }
 
 const MAX_CELL_WIDTH = 60;
@@ -193,4 +386,54 @@ export function formatSchema(result: DatabaseSchemaTables | DatabaseSchemaTableD
           )}`
         : '';
     return { stdout: `${compact(result.table)}\n\n${columns}${indexes}\n`, stderr: '' };
+}
+
+function plural(count: number, noun: string): string {
+    return `${count} ${noun}${count === 1 ? '' : 's'}`;
+}
+
+function describeSideEffect(item: DatabaseSideEffect): string {
+    if (typeof item === 'string') return compact(item, 200);
+    return compact(
+        Object.entries(item)
+            .map(([key, value]) => `${key}=${value === null ? 'NULL' : String(value)}`)
+            .join(' '),
+        200
+    );
+}
+
+function warningLines(warnings: DatabaseWarning[]): string[] {
+    return warnings.length
+        ? ['Warnings:', ...warnings.map(warning => `  ${compact(warning.level, 20)} ${warning.code}: ${compact(warning.message, 200)}`)]
+        : [];
+}
+
+function rowCounts(affectedRows: number, changedRows: number | undefined): string {
+    return `${plural(affectedRows, 'row')} matched${changedRows === undefined ? '' : `, ${changedRows} changed`}`;
+}
+
+/** The plan as text; with `command`, ends with the exact `db apply` command. */
+export function formatPlan(plan: DatabasePlanResult, command?: string): string {
+    const lines = [`Plan: ${compact(plan.statement, 20)} would affect ${rowCounts(plan.affectedRows, plan.changedRows)} (${plan.elapsedMs} ms).`];
+    if (plan.countNote) lines.push(`Note: ${compact(plan.countNote, 300)}`);
+    lines.push(...warningLines(plan.warnings));
+    if (plan.cascades.length) {
+        lines.push('Cascading foreign keys (rows they change are NOT counted above):', ...plan.cascades.map(item => `  ${describeSideEffect(item)}`));
+    }
+    if (plan.triggers.length) {
+        lines.push('Triggers (rows they change are NOT counted above):', ...plan.triggers.map(item => `  ${describeSideEffect(item)}`));
+    }
+    lines.push('Nothing was changed: the statement ran in a transaction that was rolled back.');
+    if (command) {
+        lines.push(`The plan token is single use and expires at ${plan.planExpiresAt}. To apply this exact statement:`, `  ${command}`);
+    }
+    return `${lines.join('\n')}\n`;
+}
+
+export function formatApplyResult(result: DatabaseApplyResult): string {
+    const lines = [
+        `Applied and committed: ${compact(result.statement, 20)} affected ${rowCounts(result.affectedRows, result.changedRows)} (${result.elapsedMs} ms).`
+    ];
+    lines.push(...warningLines(result.warnings));
+    return `${lines.join('\n')}\n`;
 }
