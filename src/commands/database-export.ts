@@ -1,5 +1,5 @@
-import { createWriteStream } from 'node:fs';
-import { link, lstat, mkdir, rename, rm, unlink } from 'node:fs/promises';
+import { constants, createWriteStream } from 'node:fs';
+import { copyFile, link, lstat, mkdir, rename, rm, unlink } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -17,7 +17,7 @@ import { managerClient } from './context.js';
 /** Time to wait for the dump to start, and then between chunks. mysqldump itself is cut off after 60 seconds of silence. */
 const DOWNLOAD_TIMEOUT_MS = 120_000;
 /** mysqldump ends a complete dump with a `-- Dump completed on <date>` comment; its absence means the dump did not finish. */
-const COMPLETION_MARKER = '-- Dump completed';
+const COMPLETION_MARKER = /(^|\n)-- Dump completed[^\n]*\s*$/;
 const TAIL_BYTES = 4096;
 /** Uncompressed bytes can trail the agent's count by what gzip still buffers; within this margin a cut-off dump hit the cap. */
 const CAP_MARGIN_BYTES = 2 * 1024 * 1024;
@@ -76,6 +76,8 @@ export async function downloadDatabaseExport(
 ): Promise<DatabaseExportResult> {
     const force = options.force ?? false;
     await checkExportDestination(destination, force);
+    // Before the export exists: a folder that cannot be created must not cost an export.
+    await mkdir(dirname(destination), { recursive: true });
     let session: DatabaseExportSession;
     try {
         session = await manager.createDatabaseExport(siteRef);
@@ -106,7 +108,6 @@ async function downloadDump(session: DatabaseExportSession, destination: string,
         throw new CliError('The hosting node did not return a gzip dump.', 5, 'invalid_agent_response');
     }
 
-    await mkdir(dirname(destination), { recursive: true });
     const temporary = join(dirname(destination), `.${basename(destination)}.tmp.${process.pid}.${Date.now()}`);
     const verifier = createGunzip();
     let uncompressed = 0;
@@ -153,7 +154,7 @@ async function downloadDump(session: DatabaseExportSession, destination: string,
             () => undefined
         );
         if (status === 'error') throw failedDump(session, written, uncompressed);
-        if (status !== 'complete' && !tail.toString('utf8').includes(COMPLETION_MARKER)) {
+        if (status !== 'complete' && !COMPLETION_MARKER.test(tail.toString('utf8'))) {
             throw new CliError(
                 `The dump could not be verified as complete (${formatBytes(written)} received, no completion marker). The incomplete file was deleted; try the export again.`,
                 4,
@@ -166,10 +167,17 @@ async function downloadDump(session: DatabaseExportSession, destination: string,
             try {
                 await link(temporary, destination);
             } catch (error) {
-                if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+                const code = (error as NodeJS.ErrnoException).code;
+                if (code === 'EEXIST') {
                     throw new CliError(`Destination already exists: ${destination} (use --force to replace it)`, 2, 'destination_exists');
                 }
-                throw error;
+                // No hard links here (FAT, some network shares): copy instead, still without replacing anything.
+                await copyFile(temporary, destination, constants.COPYFILE_EXCL).catch(copyError => {
+                    if ((copyError as NodeJS.ErrnoException).code === 'EEXIST') {
+                        throw new CliError(`Destination already exists: ${destination} (use --force to replace it)`, 2, 'destination_exists');
+                    }
+                    throw copyError;
+                });
             }
             await unlink(temporary);
         }
@@ -191,6 +199,15 @@ function describeFailure(error: unknown, session: DatabaseExportSession, written
             );
         }
         return error;
+    }
+    const errno = error as NodeJS.ErrnoException;
+    if (
+        errno?.syscall &&
+        typeof errno.code === 'string' &&
+        !errno.code.startsWith('Z_') &&
+        !/^(ECONNRESET|ECONNABORTED|EPIPE|ETIMEDOUT)$/.test(errno.code)
+    ) {
+        return new CliError(`Could not write the dump locally: ${errno.message}. The incomplete file was deleted.`, 4, 'local_write_failed');
     }
     if ((error as NodeJS.ErrnoException)?.code === 'Z_DATA_ERROR' && !uncompressed) {
         return new CliError('The hosting node did not return a gzip dump.', 5, 'invalid_agent_response');
@@ -217,7 +234,11 @@ function failedDump(session: DatabaseExportSession, written: number, uncompresse
 function mapDumpStartError(error: unknown): unknown {
     if (!(error instanceof HttpError)) return error;
     if (error.status === 401) {
-        return new CliError('The export token was rejected or has expired. Start the export again.', 3, 'database_export_token_expired');
+        return new CliError(
+            "The export token was rejected or has expired. Its temporary credential holds the site's export slot for up to about 35 minutes, so a new export may be refused until then.",
+            3,
+            'database_export_token_expired'
+        );
     }
     if (error.status === 0 || error.status === 408) {
         return new CliError(
