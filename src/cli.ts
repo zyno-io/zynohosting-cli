@@ -318,7 +318,7 @@ export function createProgram(): Command {
     const writeOptions = {
         sql: () => new Option('--sql <statement>', 'one INSERT, UPDATE, DELETE, or REPLACE statement'),
         file: () => new Option('--file <path>', 'read the statement from a file (- for standard input)'),
-        maxRows: () => new Option('--max-rows <count>', 'refuse if more rows match (1-100000; default 1000)').argParser(positiveInteger),
+        maxRows: () => new Option('--max-rows <count>', 'refuse if more rows match (1-10000; default 1000)').argParser(positiveInteger),
         timeout: () => new Option('--timeout <seconds>', 'time the statement may run (0.1-15; default 5)').argParser(positiveNumber),
         allowCascades: () => new Option('--allow-cascades', 'plan even though the database has cascading foreign keys or triggers')
     };

@@ -202,7 +202,7 @@ export type DatabaseAccess = 'read' | 'write';
 
 export const DATABASE_WRITE_LIMITS = {
     defaultMaxAffectedRows: 1000,
-    maxAffectedRows: 100_000,
+    maxAffectedRows: 10_000,
     defaultTimeoutMs: 5000,
     minTimeoutMs: 100,
     maxTimeoutMs: 15_000

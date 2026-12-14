@@ -493,7 +493,7 @@ Dry-runs one `INSERT`, `UPDATE`, `DELETE`, or `REPLACE` in a transaction that is
 | ----------------- | -------- | ------- | --------------------------------------------------------------------- |
 | `site`            | yes      | —       | Site UUID or hostname.                                                |
 | `sql`             | yes      | —       | One statement, at most 64 KiB.                                        |
-| `maxAffectedRows` | no       | `1000`  | Refuse if more rows match, 1 to 100000.                               |
+| `maxAffectedRows` | no       | `1000`  | Refuse if more rows match, 1 to 10000.                               |
 | `timeoutMs`       | no       | `5000`  | Time the statement may run, 100 to 15000.                             |
 | `allowCascades`   | no       | `false` | Plan even though the database has cascading foreign keys or triggers. |
 

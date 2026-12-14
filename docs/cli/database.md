@@ -73,7 +73,7 @@ Give the statement with `--sql <statement>` or `--file <path>` (`-` reads standa
 | `--sql <statement>`    | plan, apply, exec | The statement.                                                                                     |
 | `--file <path>`        | plan, apply, exec | Read the statement from a file.                                                                    |
 | `--plan-token <token>` | apply             | The token `db plan` printed for this statement.                                                    |
-| `--max-rows <count>`   | plan, exec        | Refuse if more rows match, 1 to 100000; default `1000`.                                            |
+| `--max-rows <count>`   | plan, exec        | Refuse if more rows match, 1 to 10000; default `1000`.                                            |
 | `--timeout <seconds>`  | plan, apply, exec | Time the statement may run, 0.1 to 15; default `5`.                                                |
 | `--allow-cascades`     | plan, exec        | Plan even though the database has cascading foreign keys or triggers. They are listed in the plan. |
 | `-y, --yes`            | exec              | Apply without asking.                                                                              |
