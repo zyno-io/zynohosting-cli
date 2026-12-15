@@ -193,6 +193,8 @@ test('serves site metadata and downloads files only inside allowed roots', async
             'apply_download',
             'apply_promote',
             'create_basic_form',
+            'db_query',
+            'db_schema',
             'delete_file',
             'deploy_token_status',
             'describe_form',

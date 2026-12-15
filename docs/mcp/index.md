@@ -172,7 +172,7 @@ After the user names a domain, the agent verifies it with `list_sites` or `get_s
 
 ## Available tools
 
-The server exposes thirty tools:
+The server exposes thirty-two tools:
 
 - `login`
 - `list_logins`
@@ -192,6 +192,8 @@ The server exposes thirty tools:
 - `get_file`
 - `put_file`
 - `delete_file`
+- `db_schema`
+- `db_query`
 - `plan_deploy`
 - `apply_deploy`
 - `plan_promote`

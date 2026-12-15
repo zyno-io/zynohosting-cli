@@ -7,12 +7,13 @@ ZynoHosting and ZynoForms automation use tenant permissions at their APIs. Hosti
 | Permission                  | Capability                                                                                                                         |
 | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
 | `hosting.sitesRead`         | List and inspect authorized sites.                                                                                                 |
-| `hosting.filesRead`         | List files and download individual files.                                                                                          |
+| `hosting.filesRead`         | List, search, and download individual files.                                                                                       |
 | `hosting.filesWrite`        | Create and replace individual files.                                                                                               |
 | `hosting.filesDelete`       | Delete individual files.                                                                                                           |
 | `hosting.deploy`            | Deploy production/preview content, promote preview, change missing-page handling and runtime, and approve or revoke deploy tokens. |
 | `hosting.download`          | Download the deployable snapshot.                                                                                                  |
 | `hosting.downloadSensitive` | Include protected and user-generated content in a snapshot.                                                                        |
+| `hosting.databaseRead`      | Run read-only queries on the site database and list its tables.                                                                    |
 | `hosting.analyticsRead`     | Read hosting analytics.                                                                                                            |
 | `hosting.analyticsManage`   | Change analytics configuration.                                                                                                    |
 | `forms.create`              | Create and immediately publish a basic form.                                                                                       |

@@ -20,6 +20,8 @@ import {
     parseAccessSession,
     parseAutomationSite,
     parseAutomationSites,
+    DatabaseSession,
+    parseDatabaseSession,
     DeployTokenInfo,
     PhpVersions,
     parseDeployTokenInfo,
@@ -60,6 +62,17 @@ export class ManagerClient {
                     ...(await authorizationHeaders(this.credential)),
                     Accept: 'application/json'
                 }
+            })
+        );
+    }
+
+    /** Opens (or re-opens, with a fresh token) the caller's read-only database query session for a site. */
+    async createDatabaseSession(siteRef: string): Promise<DatabaseSession> {
+        return parseDatabaseSession(
+            await requestJson(`${this.apiUrl}/v1/sites/${encodeURIComponent(siteRef)}/database-sessions`, {
+                method: 'POST',
+                timeoutMs: this.timeoutMs,
+                headers: { ...(await authorizationHeaders(this.credential)), Accept: 'application/json' }
             })
         );
     }
