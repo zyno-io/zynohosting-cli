@@ -90,37 +90,56 @@ Limits and rules:
 
 If `db apply` fails with `apply_outcome_unknown` (or the connection drops during apply), the change may or may not have been committed. Check the data with `db query` before trying again.
 
+## Export a dump
+
+```bash
+zynohosting db export example.com
+zynohosting db export example.com --output backups/example.sql.gz --force --json
+```
+
+Downloads a gzip-compressed SQL dump of the whole database (tables, views, triggers, and data). The default file is `./<site>-<UTC timestamp>.sql.gz`. The command refuses to replace an existing file unless you pass `--force`, checking before the export starts. The dump is written to a temporary file in the same directory and moved into place only after it is verified complete; if the download fails, the temporary file is deleted. It prints the path and byte count (`--json` prints `site`, `exportId`, `path`, `bytes`). Needs `hosting.databaseRead`.
+
+Each run creates a temporary read-only database user, and a site allows one export at a time, so the command never retries on its own. If the connection drops, wait until the earlier export's credential expires (about 35 minutes) or finishes, then run it again. The dump holds everything in the database, including personal data and credentials: keep the file private.
+
 ## Errors
 
-| Message or code              | Meaning                                                                                                              |
-| ---------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `database_unavailable`       | Database access is not enabled yet, or this login cannot access the site.                                            |
-| `database_connect_failed`    | The hosting agent could not connect to the site’s database; retry shortly.                                           |
-| `database_session_expired`   | The session was revoked or expired; retrying opens a new one.                                                        |
-| `invalid_table`              | The table name is not valid: 1 to 64 characters, no control characters.                                              |
-| `no_database`                | The site has no managed database.                                                                                    |
-| `database_agent_unsupported` | The site’s hosting agent does not support database queries yet.                                                      |
-| `database_session_limit`     | Too many query sessions are open for the site; wait for one to expire.                                               |
-| `statement_not_allowed`      | The statement is not allowed: not a read for `query`, not INSERT, UPDATE, DELETE, or REPLACE for `plan` and `apply`. |
-| `query_failed`               | MySQL rejected the statement; the message includes MySQL’s error.                                                    |
-| `query_busy`                 | Another request is running for the site, or the node is busy; retry shortly.                                         |
-| `query_timeout`              | The query outlived its time limit and was cancelled (for `plan` and `apply`: timed out and was not applied).         |
-| `table_not_found`            | `db schema` was given a table that does not exist.                                                                   |
-| `write_failed`               | MySQL rejected the statement during `plan` or `apply`; the message includes MySQL’s error.                           |
-| `database_write_unavailable` | Writes are not enabled yet, or this login lacks `hosting.databaseWrite`.                                             |
-| `database_writes_restricted` | The site is over its storage quota; free space first.                                                                |
-| `non_transactional_tables`   | Some tables are not InnoDB, so a write cannot roll back.                                                             |
-| `cascades_present`           | The database has cascades or triggers; review them, then use `--allow-cascades`.                                     |
-| `statement_too_broad`        | The statement would scan too many rows; narrow it.                                                                   |
-| `too_many_rows`              | More rows match than `--max-rows`.                                                                                   |
-| `affected_rows_changed`      | The count differed from the plan; rolled back. Plan again.                                                           |
-| `plan_stale`                 | The cascades or triggers changed since the plan; rolled back. Plan again.                                            |
-| `invalid_plan_token`         | The token is expired, used, or for different SQL. Plan again.                                                        |
-| `apply_outcome_unknown`      | The write may or may not have been applied. Check with `db query`.                                                   |
+| Message or code               | Meaning                                                                                                              |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `database_unavailable`        | Database access is not enabled yet, or this login cannot access the site.                                            |
+| `database_connect_failed`     | The hosting agent could not connect to the site’s database; retry shortly.                                           |
+| `database_session_expired`    | The session was revoked or expired; retrying opens a new one.                                                        |
+| `invalid_table`               | The table name is not valid: 1 to 64 characters, no control characters.                                              |
+| `no_database`                 | The site has no managed database.                                                                                    |
+| `database_agent_unsupported`  | The site’s hosting agent does not support database queries yet.                                                      |
+| `database_session_limit`      | Too many query sessions are open for the site; wait for one to expire.                                               |
+| `statement_not_allowed`       | The statement is not allowed: not a read for `query`, not INSERT, UPDATE, DELETE, or REPLACE for `plan` and `apply`. |
+| `query_failed`                | MySQL rejected the statement; the message includes MySQL’s error.                                                    |
+| `query_busy`                  | Another request is running for the site, or the node is busy; retry shortly.                                         |
+| `query_timeout`               | The query outlived its time limit and was cancelled (for `plan` and `apply`: timed out and was not applied).         |
+| `table_not_found`             | `db schema` was given a table that does not exist.                                                                   |
+| `write_failed`                | MySQL rejected the statement during `plan` or `apply`; the message includes MySQL’s error.                           |
+| `database_write_unavailable`  | Writes are not enabled yet, or this login lacks `hosting.databaseWrite`.                                             |
+| `database_writes_restricted`  | The site is over its storage quota; free space first.                                                                |
+| `non_transactional_tables`    | Some tables are not InnoDB, so a write cannot roll back.                                                             |
+| `cascades_present`            | The database has cascades or triggers; review them, then use `--allow-cascades`.                                     |
+| `statement_too_broad`         | The statement would scan too many rows; narrow it.                                                                   |
+| `too_many_rows`               | More rows match than `--max-rows`.                                                                                   |
+| `affected_rows_changed`       | The count differed from the plan; rolled back. Plan again.                                                           |
+| `plan_stale`                  | The cascades or triggers changed since the plan; rolled back. Plan again.                                            |
+| `invalid_plan_token`          | The token is expired, used, or for different SQL. Plan again.                                                        |
+| `apply_outcome_unknown`       | The write may or may not have been applied. Check with `db query`.                                                   |
+| `database_export_unavailable` | `db export` is not enabled yet, or this login cannot access the site.                                                |
+| `database_export_forbidden`   | The manager refused the export: missing `hosting.databaseRead`, or the site is not active.                           |
+| `export_in_progress`          | An export is already running for the site; wait for it to finish or expire.                                          |
+| `database_maintenance`        | Database maintenance is running; try again later.                                                                    |
+| `destination_exists`          | The output file exists; pass `--force`.                                                                              |
+| `network_error`               | The download was cut off; the incomplete file was deleted. Run the export again.                                     |
+| `export_too_large`            | The dump reached the export size limit (measured before compression) and was cut off.                                |
 
 ## Permissions
 
 | Operation               | Permission                                         |
 | ----------------------- | -------------------------------------------------- |
 | Schema and queries      | `hosting.databaseRead`                             |
+| `export`                | `hosting.databaseRead`                             |
 | `plan`, `apply`, `exec` | `hosting.databaseRead` and `hosting.databaseWrite` |

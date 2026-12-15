@@ -27,7 +27,7 @@ export const PERMISSION_CAPABILITIES: Record<DelegablePermissionKey, string> = {
     'hosting.deploy': 'plan and apply production or preview deployments, promote preview to production, and change how missing pages are handled',
     'hosting.download': 'download the deployable snapshot',
     'hosting.downloadSensitive': 'include protected and user-generated content in a download',
-    'hosting.databaseRead': 'run read-only queries on the site database and list its tables',
+    'hosting.databaseRead': 'run read-only queries on the site database, list its tables, and download a SQL dump of it',
     'hosting.databaseWrite': 'change rows in the site database with INSERT, UPDATE, DELETE, and REPLACE (also needs hosting.databaseRead)',
     'hosting.analyticsRead': 'read hosting analytics',
     'hosting.analyticsManage': 'change analytics configuration',

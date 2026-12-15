@@ -117,6 +117,12 @@ zynohosting db exec example.com --file fix.sql          # plan, show, confirm, a
 
 Only `INSERT`, `UPDATE`, `DELETE`, and `REPLACE` are accepted. The plan runs the statement in a transaction it rolls back and prints the row counts; apply commits only if the count still matches. Needs `hosting.databaseRead` and `hosting.databaseWrite`. See [Database](docs/cli/database.md).
 
+A full SQL dump downloads as a gzip file (`db export` refuses to replace an existing file unless `--force`; needs `hosting.databaseRead`):
+
+```bash
+zynohosting db export example.com --output backup.sql.gz
+```
+
 ## Individual files
 
 Remote paths are relative to the site document root. Absolute paths, `..`, control characters, backslashes, and symbolic-link traversal are rejected.
@@ -295,6 +301,7 @@ The MCP tools are:
 - `db_query`
 - `db_plan_write`
 - `db_apply_write`
+- `db_export`
 - `plan_deploy`
 - `apply_deploy`
 - `plan_promote`
@@ -324,7 +331,7 @@ The tenant credential is limited by explicit Hosting and Forms permissions:
 | `hosting.filesDelete`       | Delete individual files                                                              |
 | `hosting.deploy`            | Deploy production/preview content, promote preview, and change missing-page handling |
 | `hosting.download`          | Download the deployable snapshot                                                     |
-| `hosting.databaseRead`      | Run read-only database queries and list tables                                       |
+| `hosting.databaseRead`      | Run read-only database queries, list tables, and download a SQL dump                 |
 | `hosting.databaseWrite`     | Change rows with INSERT, UPDATE, DELETE, REPLACE (also needs `hosting.databaseRead`) |
 | `hosting.downloadSensitive` | Include protected and user-generated content                                         |
 | `hosting.analyticsRead`     | Read hosting analytics                                                               |

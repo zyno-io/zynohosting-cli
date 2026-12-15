@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import type { HostingEnvironment } from './config.js';
 
 import { configureUserAgent } from './api/user-agent.js';
+import { exportDatabase } from './commands/database-export.js';
 import { applyDatabase, execDatabase, planDatabase, queryDatabase, schemaDatabase } from './commands/database.js';
 import { deploySite, DeploySiteOptions } from './commands/deploy-site.js';
 import { createDeployToken, DeployTokenCreateOptions, listDeployTokens, revokeDeployToken } from './commands/deploy-tokens.js';
@@ -312,6 +313,21 @@ export function createProgram(): Command {
                 ...commandContext(program, commandOptions),
                 ...(commandOptions.maxRows !== undefined ? { maxRows: commandOptions.maxRows } : {}),
                 ...(commandOptions.timeout !== undefined ? { queryTimeoutSeconds: commandOptions.timeout } : {})
+            });
+        });
+
+    database
+        .command('export')
+        .description('download a gzip-compressed SQL dump of a site\u2019s database')
+        .argument('<site>', 'site ID or hostname')
+        .option('--output <path>', 'file to write (default: ./<site>-<UTC timestamp>.sql.gz)')
+        .option('--force', 'replace the file if it exists')
+        .option('--json', 'emit JSON')
+        .action(async (siteRef: string, commandOptions: { output?: string; force?: boolean; json?: boolean }) => {
+            await exportDatabase(siteRef, {
+                ...commandContext(program, commandOptions),
+                ...(commandOptions.output !== undefined ? { output: commandOptions.output } : {}),
+                ...(commandOptions.force ? { force: true } : {})
             });
         });
 
