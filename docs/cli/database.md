@@ -1,10 +1,10 @@
 # Database
 
-Database commands run read-only SQL against a site’s MySQL database through the hosting agent. They need no database credentials: each command asks the manager for your query session on the site, runs, and leaves the session alone. The server gives every caller with the same owner the same session, so clients never revoke it; it expires on its own at most an hour after it was created, and a new one is opened when you next need it.
+Database commands run SQL against a site’s MySQL database through the hosting agent. They need no database credentials: each command asks the manager for your query session on the site, runs, and leaves the session alone. The server gives every caller with the same owner the same session, so clients never revoke it; it expires on its own at most an hour after it was created, and a new one is opened when you next need it.
 
-Database commands always act on the site’s one database; preview shares it. Access is read-only: the session’s database user can only `SELECT` and `SHOW VIEW`, and the agent accepts only statements that start with `SELECT`, `WITH`, `SHOW`, `DESCRIBE`, `EXPLAIN`, `TABLE`, or `VALUES`.
+Database commands always act on the site’s one database; preview shares it. `db schema` and `db query` are read-only: the session’s database user can only `SELECT` and `SHOW VIEW`, and the agent accepts only statements that start with `SELECT`, `WITH`, `SHOW`, `DESCRIBE`, `EXPLAIN`, `TABLE`, or `VALUES`. Changing rows is a separate, deliberate flow: `db plan`, `db apply`, and `db exec` (see [Change rows](#change-rows)).
 
-Database commands need the `hosting.databaseRead` permission. A deploy token cannot use them.
+Reads need the `hosting.databaseRead` permission. Writes need `hosting.databaseRead` and `hosting.databaseWrite`. A deploy token cannot use either.
 
 ## Inspect the schema
 
@@ -44,25 +44,83 @@ The default output is a table. Cells are shown on one line and cut at 60 charact
 
 Use `LIMIT`, `WHERE`, and specific columns. A site runs one database request at a time, and a hosting node limits how many run at once.
 
+## Change rows
+
+Only `INSERT`, `UPDATE`, `DELETE`, and `REPLACE` are accepted, one statement per call. There is no schema change (DDL), no `WITH`, and no optimizer hints or executable comments. Writes use a separate write session (15 minutes; a read session never writes), and a site runs one database request at a time.
+
+The flow is plan, review, apply:
+
+```bash
+zynohosting db plan example.com --sql "UPDATE wp_options SET option_value = 'New name' WHERE option_name = 'blogname'"
+zynohosting db apply example.com --sql "UPDATE wp_options SET option_value = 'New name' WHERE option_name = 'blogname'" --plan-token <token>
+```
+
+`db plan` runs the statement inside a transaction and rolls it back, so nothing changes. It prints how many rows matched (`affectedRows`) and, for an `UPDATE`, how many actually changed (`changedRows`), any MySQL warnings, a note on how `INSERT ... ON DUPLICATE KEY UPDATE` and `REPLACE` count rows, the database’s cascading foreign keys and triggers, and the exact `db apply` command. Rows changed by cascades or triggers are not part of the count.
+
+`db apply` runs the identical statement again and commits only if it affects the same number of rows as the plan; otherwise it rolls back and reports `affected_rows_changed`. A plan token is single use, valid for 10 minutes, and bound to the statement text, so change nothing between plan and apply. Apply is never retried automatically.
+
+`db exec` does both: it plans, shows the plan, asks for confirmation on a terminal, and applies. `--yes` skips the prompt. Without a terminal and without `--yes` it refuses and tells you to use `plan` and `apply` or pass `--yes`. With `--json` it needs `--yes` and prints `{ "plan": …, "result": … }`.
+
+```bash
+zynohosting db exec example.com --file fix-urls.sql
+zynohosting db exec example.com --sql "DELETE FROM wp_postmeta WHERE meta_key = '_edit_lock' LIMIT 500" --yes
+```
+
+Give the statement with `--sql <statement>` or `--file <path>` (`-` reads standard input), never both.
+
+| Option                 | Applies to        | Purpose                                                                                            |
+| ---------------------- | ----------------- | -------------------------------------------------------------------------------------------------- |
+| `--sql <statement>`    | plan, apply, exec | The statement.                                                                                     |
+| `--file <path>`        | plan, apply, exec | Read the statement from a file.                                                                    |
+| `--plan-token <token>` | apply             | The token `db plan` printed for this statement.                                                    |
+| `--max-rows <count>`   | plan, exec        | Refuse if more rows match, 1 to 10000; default `1000`.                                             |
+| `--timeout <seconds>`  | plan, apply, exec | Time the statement may run, 0.1 to 15; default `5`.                                                |
+| `--allow-cascades`     | plan, exec        | Plan even though the database has cascading foreign keys or triggers. They are listed in the plan. |
+| `-y, --yes`            | exec              | Apply without asking.                                                                              |
+| `--json`               | all               | Emit the agent response as JSON.                                                                   |
+
+Limits and rules:
+
+- `UPDATE` and `DELETE` need a key in the `WHERE` clause or a `LIMIT` (safe updates); otherwise MySQL refuses and the error says so.
+- The statement’s time limit is 15 seconds at most (default 5). If it times out before commit, nothing was applied.
+- A plan is refused when more than `--max-rows` rows match (`too_many_rows`) or when the statement would scan far more rows than that (`statement_too_broad`).
+- Every table must be InnoDB so the write can roll back (`non_transactional_tables`).
+- When the database has cascading foreign keys (`CASCADE`, `SET NULL`) or any triggers, planning is refused (`cascades_present`) until you have reviewed them and pass `--allow-cascades`.
+- Writes are refused while the site is over its storage quota (`database_writes_restricted`); reads still work.
+
+If `db apply` fails with `apply_outcome_unknown` (or the connection drops during apply), the change may or may not have been committed. Check the data with `db query` before trying again.
+
 ## Errors
 
-| Message or code              | Meaning                                                                      |
-| ---------------------------- | ---------------------------------------------------------------------------- |
-| `database_unavailable`       | Database access is not enabled yet, or this login cannot access the site.    |
-| `database_connect_failed`    | The hosting agent could not connect to the site’s database; retry shortly.   |
-| `database_session_expired`   | The session was revoked or expired; retrying opens a new one.                |
-| `invalid_table`              | The table name is not valid: 1 to 64 characters, no control characters.      |
-| `no_database`                | The site has no managed database.                                            |
-| `database_agent_unsupported` | The site’s hosting agent does not support database queries yet.              |
-| `database_session_limit`     | Too many query sessions are open for the site; wait for one to expire.       |
-| `statement_not_allowed`      | The statement does not start like a read.                                    |
-| `query_failed`               | MySQL rejected the statement; the message includes MySQL’s error.            |
-| `query_busy`                 | Another request is running for the site, or the node is busy; retry shortly. |
-| `query_timeout`              | The query outlived its time limit and was cancelled.                         |
-| `table_not_found`            | `db schema` was given a table that does not exist.                           |
+| Message or code              | Meaning                                                                                                              |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `database_unavailable`       | Database access is not enabled yet, or this login cannot access the site.                                            |
+| `database_connect_failed`    | The hosting agent could not connect to the site’s database; retry shortly.                                           |
+| `database_session_expired`   | The session was revoked or expired; retrying opens a new one.                                                        |
+| `invalid_table`              | The table name is not valid: 1 to 64 characters, no control characters.                                              |
+| `no_database`                | The site has no managed database.                                                                                    |
+| `database_agent_unsupported` | The site’s hosting agent does not support database queries yet.                                                      |
+| `database_session_limit`     | Too many query sessions are open for the site; wait for one to expire.                                               |
+| `statement_not_allowed`      | The statement is not allowed: not a read for `query`, not INSERT, UPDATE, DELETE, or REPLACE for `plan` and `apply`. |
+| `query_failed`               | MySQL rejected the statement; the message includes MySQL’s error.                                                    |
+| `query_busy`                 | Another request is running for the site, or the node is busy; retry shortly.                                         |
+| `query_timeout`              | The query outlived its time limit and was cancelled (for `plan` and `apply`: timed out and was not applied).         |
+| `table_not_found`            | `db schema` was given a table that does not exist.                                                                   |
+| `write_failed`               | MySQL rejected the statement during `plan` or `apply`; the message includes MySQL’s error.                           |
+| `database_write_unavailable` | Writes are not enabled yet, or this login lacks `hosting.databaseWrite`.                                             |
+| `database_writes_restricted` | The site is over its storage quota; free space first.                                                                |
+| `non_transactional_tables`   | Some tables are not InnoDB, so a write cannot roll back.                                                             |
+| `cascades_present`           | The database has cascades or triggers; review them, then use `--allow-cascades`.                                     |
+| `statement_too_broad`        | The statement would scan too many rows; narrow it.                                                                   |
+| `too_many_rows`              | More rows match than `--max-rows`.                                                                                   |
+| `affected_rows_changed`      | The count differed from the plan; rolled back. Plan again.                                                           |
+| `plan_stale`                 | The cascades or triggers changed since the plan; rolled back. Plan again.                                            |
+| `invalid_plan_token`         | The token is expired, used, or for different SQL. Plan again.                                                        |
+| `apply_outcome_unknown`      | The write may or may not have been applied. Check with `db query`.                                                   |
 
 ## Permissions
 
-| Operation          | Permission             |
-| ------------------ | ---------------------- |
-| Schema and queries | `hosting.databaseRead` |
+| Operation               | Permission                                         |
+| ----------------------- | -------------------------------------------------- |
+| Schema and queries      | `hosting.databaseRead`                             |
+| `plan`, `apply`, `exec` | `hosting.databaseRead` and `hosting.databaseWrite` |

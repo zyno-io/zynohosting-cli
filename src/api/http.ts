@@ -35,7 +35,13 @@ export interface StreamingResponse {
 
 export async function requestJson(url: string, options: RequestOptions = {}): Promise<unknown> {
     const response = await request(url, options);
-    const bytes = Buffer.from(await response.arrayBuffer());
+    let bytes: Buffer;
+    try {
+        bytes = Buffer.from(await response.arrayBuffer());
+    } catch (error) {
+        if (error instanceof HttpError) throw error;
+        throw new HttpError(`Request failed: ${error instanceof Error ? error.message : String(error)}`, 0, 'network_error');
+    }
     if (!bytes.length) return null;
     try {
         return JSON.parse(bytes.toString('utf8')) as unknown;

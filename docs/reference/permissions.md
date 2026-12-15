@@ -14,6 +14,7 @@ ZynoHosting and ZynoForms automation use tenant permissions at their APIs. Hosti
 | `hosting.download`          | Download the deployable snapshot.                                                                                                  |
 | `hosting.downloadSensitive` | Include protected and user-generated content in a snapshot.                                                                        |
 | `hosting.databaseRead`      | Run read-only queries on the site database and list its tables.                                                                    |
+| `hosting.databaseWrite`     | Change rows in the site database with INSERT, UPDATE, DELETE, and REPLACE. Also needs `hosting.databaseRead`.                      |
 | `hosting.analyticsRead`     | Read hosting analytics.                                                                                                            |
 | `hosting.analyticsManage`   | Change analytics configuration.                                                                                                    |
 | `forms.create`              | Create and immediately publish a basic form.                                                                                       |

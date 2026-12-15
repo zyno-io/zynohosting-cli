@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import type { HostingEnvironment } from './config.js';
 
 import { configureUserAgent } from './api/user-agent.js';
-import { queryDatabase, schemaDatabase } from './commands/database.js';
+import { applyDatabase, execDatabase, planDatabase, queryDatabase, schemaDatabase } from './commands/database.js';
 import { deploySite, DeploySiteOptions } from './commands/deploy-site.js';
 import { createDeployToken, DeployTokenCreateOptions, listDeployTokens, revokeDeployToken } from './commands/deploy-tokens.js';
 import { downloadSite, DownloadSiteOptions } from './commands/download-site.js';
@@ -288,7 +288,7 @@ export function createProgram(): Command {
             await revokeDeployToken(keyId, { ...commandContext(program, commandOptions), ...(commandOptions.self ? { self: true } : {}) });
         });
 
-    const database = program.command('db').description('inspect and query a hosted site\u2019s database (read-only)');
+    const database = program.command('db').description('inspect, query, and change rows in a hosted site\u2019s database');
     database
         .command('schema')
         .description('list a site\u2019s tables, or describe one table')
@@ -313,6 +313,74 @@ export function createProgram(): Command {
                 ...(commandOptions.maxRows !== undefined ? { maxRows: commandOptions.maxRows } : {}),
                 ...(commandOptions.timeout !== undefined ? { queryTimeoutSeconds: commandOptions.timeout } : {})
             });
+        });
+
+    const writeOptions = {
+        sql: () => new Option('--sql <statement>', 'one INSERT, UPDATE, DELETE, or REPLACE statement'),
+        file: () => new Option('--file <path>', 'read the statement from a file (- for standard input)'),
+        maxRows: () => new Option('--max-rows <count>', 'refuse if more rows match (1-10000; default 1000)').argParser(positiveInteger),
+        timeout: () => new Option('--timeout <seconds>', 'time the statement may run (0.1-15; default 5)').argParser(positiveNumber),
+        allowCascades: () => new Option('--allow-cascades', 'plan even though the database has cascading foreign keys or triggers')
+    };
+    type WriteCommandOptions = {
+        sql?: string;
+        file?: string;
+        maxRows?: number;
+        timeout?: number;
+        allowCascades?: boolean;
+        planToken?: string;
+        yes?: boolean;
+        json?: boolean;
+    };
+    const writeContext = (commandOptions: WriteCommandOptions) => ({
+        ...commandContext(program, commandOptions),
+        ...(commandOptions.sql !== undefined ? { sql: commandOptions.sql } : {}),
+        ...(commandOptions.file !== undefined ? { file: commandOptions.file } : {}),
+        ...(commandOptions.maxRows !== undefined ? { maxRows: commandOptions.maxRows } : {}),
+        ...(commandOptions.timeout !== undefined ? { queryTimeoutSeconds: commandOptions.timeout } : {}),
+        ...(commandOptions.allowCascades ? { allowCascades: true } : {})
+    });
+    database
+        .command('plan')
+        .description('dry-run one INSERT, UPDATE, DELETE, or REPLACE: show the row counts and get a plan token (nothing is changed)')
+        .argument('<site>', 'site ID or hostname')
+        .addOption(writeOptions.sql())
+        .addOption(writeOptions.file())
+        .addOption(writeOptions.maxRows())
+        .addOption(writeOptions.timeout())
+        .addOption(writeOptions.allowCascades())
+        .option('--json', 'emit JSON')
+        .action(async (siteRef: string, commandOptions: WriteCommandOptions) => {
+            await planDatabase(siteRef, writeContext(commandOptions));
+        });
+    database
+        .command('apply')
+        .description('run and commit a statement that `db plan` planned, using its single-use plan token')
+        .argument('<site>', 'site ID or hostname')
+        .addOption(writeOptions.sql())
+        .addOption(writeOptions.file())
+        .addOption(new Option('--plan-token <token>', 'token printed by `db plan` for this exact statement'))
+        .addOption(writeOptions.timeout())
+        .option('--json', 'emit JSON')
+        .action(async (siteRef: string, commandOptions: WriteCommandOptions) => {
+            await applyDatabase(siteRef, {
+                ...writeContext(commandOptions),
+                ...(commandOptions.planToken !== undefined ? { planToken: commandOptions.planToken } : {})
+            });
+        });
+    database
+        .command('exec')
+        .description('plan one INSERT, UPDATE, DELETE, or REPLACE, show it, confirm, and apply it')
+        .argument('<site>', 'site ID or hostname')
+        .addOption(writeOptions.sql())
+        .addOption(writeOptions.file())
+        .addOption(writeOptions.maxRows())
+        .addOption(writeOptions.timeout())
+        .addOption(writeOptions.allowCascades())
+        .option('-y, --yes', 'apply without prompting after displaying the plan')
+        .option('--json', 'emit JSON (requires --yes)')
+        .action(async (siteRef: string, commandOptions: WriteCommandOptions) => {
+            await execDatabase(siteRef, { ...writeContext(commandOptions), ...(commandOptions.yes ? { yes: true } : {}) });
         });
 
     const files = program.command('files').description('list, search, download, upload, and delete individual files');

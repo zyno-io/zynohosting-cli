@@ -97,7 +97,7 @@ zynohosting sites get 11111111-1111-4111-8111-111111111111 --json
 
 A site may be addressed by its UUID, primary hostname, vanity hostname, or authorized alias.
 
-## Database (read-only)
+## Database
 
 ```bash
 zynohosting db schema example.com
@@ -106,6 +106,16 @@ zynohosting db query example.com "SELECT ID, post_title FROM wp_posts LIMIT 20" 
 ```
 
 Each command uses a short-lived query session on the hosting agent (it expires on its own within an hour); no database credentials are involved. Statements must start like a read (`SELECT`, `WITH`, `SHOW`, `DESCRIBE`, `EXPLAIN`, `TABLE`, `VALUES`) and the session's database user can only read. Needs `hosting.databaseRead`.
+
+Row changes go through a plan, then an apply, on a separate short-lived write session:
+
+```bash
+zynohosting db plan example.com --sql "UPDATE wp_options SET option_value = 'x' WHERE option_name = 'blogname'"
+zynohosting db apply example.com --sql "UPDATE ..." --plan-token <token>
+zynohosting db exec example.com --file fix.sql          # plan, show, confirm, apply (--yes skips the prompt)
+```
+
+Only `INSERT`, `UPDATE`, `DELETE`, and `REPLACE` are accepted. The plan runs the statement in a transaction it rolls back and prints the row counts; apply commits only if the count still matches. Needs `hosting.databaseRead` and `hosting.databaseWrite`. See [Database](docs/cli/database.md).
 
 ## Individual files
 
@@ -283,6 +293,8 @@ The MCP tools are:
 - `delete_file`
 - `db_schema`
 - `db_query`
+- `db_plan_write`
+- `db_apply_write`
 - `plan_deploy`
 - `apply_deploy`
 - `plan_promote`
@@ -313,6 +325,7 @@ The tenant credential is limited by explicit Hosting and Forms permissions:
 | `hosting.deploy`            | Deploy production/preview content, promote preview, and change missing-page handling |
 | `hosting.download`          | Download the deployable snapshot                                                     |
 | `hosting.databaseRead`      | Run read-only database queries and list tables                                       |
+| `hosting.databaseWrite`     | Change rows with INSERT, UPDATE, DELETE, REPLACE (also needs `hosting.databaseRead`) |
 | `hosting.downloadSensitive` | Include protected and user-generated content                                         |
 | `hosting.analyticsRead`     | Read hosting analytics                                                               |
 | `hosting.analyticsManage`   | Change analytics configuration                                                       |

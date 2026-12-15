@@ -5,9 +5,9 @@ import { z } from 'zod';
 import type { ManagerClient } from '../api/manager-client.js';
 
 import { DatabaseClient, mapDatabaseSessionError } from '../api/database-client.js';
-import { buildQueryRequest, validateTableName } from '../commands/database.js';
+import { buildApplyRequest, writeRequestTimeout, buildPlanRequest, buildQueryRequest, validateTableName } from '../commands/database.js';
 import { CliError } from '../errors.js';
-import { DATABASE_QUERY_LIMITS, DatabaseSession } from '../protocol.js';
+import { DATABASE_QUERY_LIMITS, DATABASE_WRITE_LIMITS, DatabaseAccess, DatabaseSession } from '../protocol.js';
 
 export interface DatabaseMcpClients {
     manager: ManagerClient;
@@ -18,7 +18,13 @@ export const SESSION_REFRESH_MARGIN_MS = 60_000;
 
 interface CachedSession {
     site: string;
+    access: DatabaseAccess;
     session: DatabaseSession;
+}
+
+/** Sessions are cached per site and access: a read session never stands in for a write session. */
+function cacheKey(site: string, access: DatabaseAccess): string {
+    return `${access}\0${site}`;
 }
 
 /**
@@ -32,38 +38,51 @@ export class DatabaseSessionCache {
 
     constructor(private readonly now: () => number = Date.now) {}
 
-    async get(manager: ManagerClient, site: string): Promise<DatabaseSession> {
-        const cached = this.entries.get(manager)?.get(site);
+    async get(manager: ManagerClient, site: string, access: DatabaseAccess = 'read'): Promise<DatabaseSession> {
+        const key = cacheKey(site, access);
+        const cached = this.entries.get(manager)?.get(key);
         if (cached && Date.parse(cached.session.expiresAt) - SESSION_REFRESH_MARGIN_MS > this.now()) return cached.session;
         const pendingForLogin = this.pending.get(manager) ?? new Map<string, Promise<CachedSession>>();
         this.pending.set(manager, pendingForLogin);
-        let loading = pendingForLogin.get(site);
+        let loading = pendingForLogin.get(key);
         if (!loading) {
             const started: Promise<CachedSession> = manager
-                .createDatabaseSession(site)
+                .createDatabaseSession(site, access)
                 .then(
                     session => {
-                        const entry = { site, session };
+                        const entry = { site, access, session };
                         const forLogin = this.entries.get(manager) ?? new Map<string, CachedSession>();
-                        forLogin.set(site, entry);
+                        forLogin.set(key, entry);
                         this.entries.set(manager, forLogin);
                         return entry;
                     },
                     error => {
-                        throw mapDatabaseSessionError(error);
+                        throw mapDatabaseSessionError(error, access);
                     }
                 )
                 .finally(() => {
-                    if (pendingForLogin.get(site) === started) pendingForLogin.delete(site);
+                    if (pendingForLogin.get(key) === started) pendingForLogin.delete(key);
                 });
             loading = started;
-            pendingForLogin.set(site, loading);
+            pendingForLogin.set(key, loading);
         }
         return (await loading).session;
     }
 
-    forget(manager: ManagerClient, site: string): void {
-        this.entries.get(manager)?.delete(site);
+    forget(manager: ManagerClient, site: string, access: DatabaseAccess = 'read'): void {
+        this.entries.get(manager)?.delete(cacheKey(site, access));
+    }
+}
+
+/** Put the error code in the message, so it matches the codes the server instructions and tool descriptions name. */
+async function withErrorCode<T>(run: () => Promise<T>): Promise<T> {
+    try {
+        return await run();
+    } catch (error) {
+        if (error instanceof CliError && error.code && !error.message.startsWith(`${error.code}:`)) {
+            throw new CliError(`${error.code}: ${error.message}`, error.exitCode, error.code, error.details);
+        }
+        throw error;
     }
 }
 
@@ -86,7 +105,7 @@ export function registerDatabaseMcp(
     const withClient = async <T>(site: string, requestTimeoutMs: number, run: (client: DatabaseClient) => Promise<T>): Promise<T> => {
         const { manager } = await getClients();
         for (let attempt = 0; ; attempt++) {
-            const session = await cache.get(manager, site);
+            const session = await cache.get(manager, site, 'read');
             try {
                 return await run(new DatabaseClient(session.endpoint, session.accessToken, requestTimeoutMs));
             } catch (error) {
@@ -96,6 +115,35 @@ export function registerDatabaseMcp(
                 }
                 throw error;
             }
+        }
+    };
+
+    /** Plan runs a rolled-back dry run, so one retry with a fresh write session is safe. */
+    const withWritePlanClient = async <T>(site: string, requestTimeoutMs: number, run: (client: DatabaseClient) => Promise<T>): Promise<T> => {
+        const { manager } = await getClients();
+        for (let attempt = 0; ; attempt++) {
+            const session = await cache.get(manager, site, 'write');
+            try {
+                return await run(new DatabaseClient(session.endpoint, session.accessToken, requestTimeoutMs));
+            } catch (error) {
+                if (attempt === 0 && error instanceof CliError && error.code === 'database_session_expired') {
+                    cache.forget(manager, site, 'write');
+                    continue;
+                }
+                throw error;
+            }
+        }
+    };
+
+    /** Apply is never retried, whatever happened: the change may already be committed. */
+    const withWriteApplyClient = async <T>(site: string, requestTimeoutMs: number, run: (client: DatabaseClient) => Promise<T>): Promise<T> => {
+        const { manager } = await getClients();
+        const session = await cache.get(manager, site, 'write');
+        try {
+            return await run(new DatabaseClient(session.endpoint, session.accessToken, requestTimeoutMs));
+        } catch (error) {
+            if (error instanceof CliError && error.code === 'database_session_expired') cache.forget(manager, site, 'write');
+            throw error;
         }
     };
 
@@ -141,6 +189,76 @@ export function registerDatabaseMcp(
                 await withClient(site, (request.timeoutMs ?? DATABASE_QUERY_LIMITS.defaultTimeoutMs) + 15_000, client => client.query(request))
             );
         }
+    );
+
+    server.registerTool(
+        'db_plan_write',
+        {
+            title: 'Plan a database write',
+            description:
+                'Dry-run ONE INSERT, UPDATE, DELETE, or REPLACE statement on the site’s MySQL database. The statement runs in a transaction that is rolled back, so nothing changes. Returns affectedRows (matched rows), changedRows (UPDATE), warnings, any cascading foreign keys and triggers (not counted in affectedRows), and a single-use planToken valid for 10 minutes. Show the user the counts and any cascades or triggers, and call db_apply_write only after they agree. UPDATE and DELETE need a key in WHERE or a LIMIT. No schema changes (DDL), no multiple statements. If the database has cascades or triggers, planning is refused until allowCascades is true; set it only after the user has seen them. Call db_schema first, and check the target rows with db_query. Needs hosting.databaseRead and hosting.databaseWrite.',
+            inputSchema: {
+                site: z.string().min(1),
+                sql: z.string().min(1).max(DATABASE_QUERY_LIMITS.sqlBytes).describe('One INSERT, UPDATE, DELETE, or REPLACE statement'),
+                maxAffectedRows: z
+                    .number()
+                    .int()
+                    .min(1)
+                    .max(DATABASE_WRITE_LIMITS.maxAffectedRows)
+                    .optional()
+                    .describe(
+                        `Refuse if more rows match (default ${DATABASE_WRITE_LIMITS.defaultMaxAffectedRows}, max ${DATABASE_WRITE_LIMITS.maxAffectedRows})`
+                    ),
+                timeoutMs: z
+                    .number()
+                    .int()
+                    .min(DATABASE_WRITE_LIMITS.minTimeoutMs)
+                    .max(DATABASE_WRITE_LIMITS.maxTimeoutMs)
+                    .optional()
+                    .describe(
+                        `Statement time limit in milliseconds (default ${DATABASE_WRITE_LIMITS.defaultTimeoutMs}, max ${DATABASE_WRITE_LIMITS.maxTimeoutMs})`
+                    ),
+                allowCascades: z
+                    .boolean()
+                    .optional()
+                    .describe('Plan even though the database has cascading foreign keys or triggers; they are listed in the result')
+            },
+            annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }
+        },
+        async ({ site, sql, maxAffectedRows, timeoutMs, allowCascades }) =>
+            withErrorCode(async () => {
+                const request = buildPlanRequest(sql, { maxAffectedRows, timeoutMs, allowCascades });
+                return result(await withWritePlanClient(site, writeRequestTimeout(request.timeoutMs), client => client.plan(request)));
+            })
+    );
+
+    server.registerTool(
+        'db_apply_write',
+        {
+            title: 'Apply a planned database write',
+            description:
+                'Run and COMMIT the exact statement that db_plan_write planned, using its planToken (single use, valid 10 minutes, bound to this statement). Call it only after the user has seen the plan and agreed. It is rolled back instead if the affected-row count differs from the plan. NEVER retry it: on any failure other than a definite refusal, the change may or may not have been applied. On apply_outcome_unknown, check the data with db_query before doing anything else. Needs hosting.databaseRead and hosting.databaseWrite.',
+            inputSchema: {
+                site: z.string().min(1),
+                sql: z.string().min(1).max(DATABASE_QUERY_LIMITS.sqlBytes).describe('The identical statement that was planned'),
+                planToken: z.string().min(1).max(4096).describe('planToken from db_plan_write'),
+                timeoutMs: z
+                    .number()
+                    .int()
+                    .min(DATABASE_WRITE_LIMITS.minTimeoutMs)
+                    .max(DATABASE_WRITE_LIMITS.maxTimeoutMs)
+                    .optional()
+                    .describe(
+                        `Statement time limit in milliseconds (default ${DATABASE_WRITE_LIMITS.defaultTimeoutMs}, max ${DATABASE_WRITE_LIMITS.maxTimeoutMs})`
+                    )
+            },
+            annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }
+        },
+        async ({ site, sql, planToken, timeoutMs }) =>
+            withErrorCode(async () => {
+                const request = buildApplyRequest(sql, planToken, { timeoutMs });
+                return result(await withWriteApplyClient(site, writeRequestTimeout(request.timeoutMs), client => client.apply(request)));
+            })
     );
     return cache;
 }

@@ -20,6 +20,7 @@ import {
     parseAccessSession,
     parseAutomationSite,
     parseAutomationSites,
+    DatabaseAccess,
     DatabaseSession,
     parseDatabaseSession,
     DeployTokenInfo,
@@ -66,15 +67,34 @@ export class ManagerClient {
         );
     }
 
-    /** Opens (or re-opens, with a fresh token) the caller's read-only database query session for a site. */
-    async createDatabaseSession(siteRef: string): Promise<DatabaseSession> {
-        return parseDatabaseSession(
+    /**
+     * Opens (or re-opens, with a fresh token) the caller's database session for a site: read-only by default, or a
+     * separate short-lived write session. Read requests carry no body, so they work against servers without write sessions.
+     */
+    async createDatabaseSession(siteRef: string, access: DatabaseAccess = 'read'): Promise<DatabaseSession> {
+        const session = parseDatabaseSession(
             await requestJson(`${this.apiUrl}/v1/sites/${encodeURIComponent(siteRef)}/database-sessions`, {
                 method: 'POST',
                 timeoutMs: this.timeoutMs,
-                headers: { ...(await authorizationHeaders(this.credential)), Accept: 'application/json' }
+                headers: {
+                    ...(await authorizationHeaders(this.credential)),
+                    Accept: 'application/json',
+                    ...(access === 'write' ? { 'Content-Type': 'application/json' } : {})
+                },
+                ...(access === 'write' ? { body: JSON.stringify({ access }) } : {})
             })
         );
+        if (session.access !== undefined && session.access !== access) {
+            throw new CliError(
+                `Manager returned a ${session.access} database session where ${access} access was requested`,
+                5,
+                'invalid_manager_response'
+            );
+        }
+        if (access === 'write' && session.access !== 'write') {
+            throw new CliError('Manager returned a database session without write access', 5, 'invalid_manager_response');
+        }
+        return session;
     }
 
     async createAccessSession(siteRef: string, scopes: AgentAccessScope[], target: DeploymentTarget = 'production'): Promise<AccessSession> {
