@@ -7,7 +7,7 @@ import { configureUserAgent } from './api/user-agent.js';
 import { deploySite, DeploySiteOptions } from './commands/deploy-site.js';
 import { createDeployToken, DeployTokenCreateOptions, listDeployTokens, revokeDeployToken } from './commands/deploy-tokens.js';
 import { downloadSite, DownloadSiteOptions } from './commands/download-site.js';
-import { deleteFile, getFile, listFiles, putFile } from './commands/files.js';
+import { deleteFile, getFile, listFiles, putFile, searchFiles } from './commands/files.js';
 import { runFormCommand, runFormsGuide } from './commands/forms.js';
 import { login, LoginOptions } from './commands/login.js';
 import { listLogins, useLogin, whoami } from './commands/logins.js';
@@ -287,7 +287,7 @@ export function createProgram(): Command {
             await revokeDeployToken(keyId, { ...commandContext(program, commandOptions), ...(commandOptions.self ? { self: true } : {}) });
         });
 
-    const files = program.command('files').description('list, download, upload, and delete individual files');
+    const files = program.command('files').description('list, search, download, upload, and delete individual files');
     files
         .command('list')
         .description('list files in a hosted site directory')
@@ -303,6 +303,57 @@ export function createProgram(): Command {
                 timeoutSeconds: commandOptions.timeout
             });
         });
+    files
+        .command('search')
+        .description('search file contents in a hosted site (regular expression by default)')
+        .argument('<site>', 'site ID or hostname')
+        .argument('<pattern>', 'regular expression, or literal text with --fixed-strings')
+        .argument('[path]', 'remote directory or file to search', '')
+        .option('-F, --fixed-strings', 'treat the pattern as literal text')
+        .option('-i, --ignore-case', 'match case-insensitively')
+        .option('-g, --glob <glob>', 'only search matching paths; prefix with ! to exclude (repeatable)', collect, [])
+        .option('--no-default-excludes', 'also search cache, vendor, log, archive and minified files')
+        .option('--include-sensitive', 'also search wp-config.php, .env files, keys and similar')
+        .option('-l, --files-with-matches', 'print only the paths of files that match')
+        .option('-c, --count', 'print the number of matching lines per file')
+        .addOption(new Option('-C, --context <lines>', 'lines of context around each match (0-5)').argParser(nonNegativeInteger))
+        .addOption(new Option('--max <count>', 'maximum matching lines, or files with -l/-c (1-1000)').argParser(positiveInteger))
+        .option('--json', 'emit JSON')
+        .addOption(new Option('--timeout <seconds>', 'request timeout').argParser(positiveInteger).default(600))
+        .action(
+            async (
+                siteRef: string,
+                pattern: string,
+                path: string,
+                commandOptions: {
+                    fixedStrings?: boolean;
+                    ignoreCase?: boolean;
+                    glob: string[];
+                    defaultExcludes: boolean;
+                    includeSensitive?: boolean;
+                    filesWithMatches?: boolean;
+                    count?: boolean;
+                    context?: number;
+                    max?: number;
+                    json?: boolean;
+                    timeout: number;
+                }
+            ) => {
+                await searchFiles(siteRef, pattern, path, {
+                    ...commandContext(program, commandOptions),
+                    fixedStrings: commandOptions.fixedStrings ?? false,
+                    ignoreCase: commandOptions.ignoreCase ?? false,
+                    glob: commandOptions.glob,
+                    defaultExcludes: commandOptions.defaultExcludes,
+                    includeSensitive: commandOptions.includeSensitive ?? false,
+                    filesWithMatches: commandOptions.filesWithMatches ?? false,
+                    count: commandOptions.count ?? false,
+                    ...(commandOptions.context !== undefined ? { context: commandOptions.context } : {}),
+                    ...(commandOptions.max !== undefined ? { max: commandOptions.max } : {}),
+                    timeoutSeconds: commandOptions.timeout
+                });
+            }
+        );
     files
         .command('get')
         .description('download one hosted file')
@@ -593,6 +644,12 @@ function readPackageVersion(): string {
 
 function collect(value: string, previous: string[]): string[] {
     return [...previous, value];
+}
+
+function nonNegativeInteger(value: string): number {
+    const result = Number(value);
+    if (!Number.isSafeInteger(result) || result < 0) throw new Error(`Expected a non-negative integer, received ${value}`);
+    return result;
 }
 
 function positiveInteger(value: string): number {

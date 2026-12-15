@@ -9,8 +9,16 @@ import { ManagerClient } from '../api/manager-client.js';
 import { ConfigOverrides, ResolvedConfig } from '../config.js';
 import { validateRelativePath } from '../deploy/inventory.js';
 import { CliError } from '../errors.js';
-import { formatBytes, Output } from '../output.js';
-import { FileDeleteResult, FileListResponse, FilePutResult } from '../protocol.js';
+import { formatBytes, Output, stripControlCharacters } from '../output.js';
+import {
+    FILE_SEARCH_LIMITS,
+    FileDeleteResult,
+    FileListResponse,
+    FilePutResult,
+    FileSearchMode,
+    FileSearchRequest,
+    FileSearchResponse
+} from '../protocol.js';
 import { managerClient } from './context.js';
 
 export interface FileCommandOptions extends ConfigOverrides {
@@ -32,6 +40,145 @@ export async function listFiles(siteRef: string, path: string, options: FileComm
         }
     }
     return result;
+}
+
+export const SEARCH_UNSUPPORTED_MESSAGE = 'This site’s hosting agent does not support search yet';
+
+export interface SearchFilesOptions extends FileCommandOptions {
+    fixedStrings?: boolean;
+    ignoreCase?: boolean;
+    glob?: string[];
+    defaultExcludes?: boolean;
+    includeSensitive?: boolean;
+    filesWithMatches?: boolean;
+    count?: boolean;
+    context?: number;
+    max?: number;
+}
+
+/** Map CLI options to the API request, validating against the documented limits before any network call. */
+export function buildSearchRequest(pattern: string, path: string, options: SearchFilesOptions): FileSearchRequest {
+    if (options.filesWithMatches && options.count) throw new CliError('--files-with-matches and --count cannot be combined', 2, 'invalid_options');
+    const mode: FileSearchMode = options.filesWithMatches ? 'files' : options.count ? 'count' : 'content';
+    if (options.context !== undefined && mode !== 'content')
+        throw new CliError('--context only applies to matching-line output', 2, 'invalid_options');
+    return validateSearchRequest({
+        pattern,
+        ...(path ? { path } : {}),
+        ...(options.fixedStrings ? { fixedStrings: true } : {}),
+        ...(options.ignoreCase ? { caseInsensitive: true } : {}),
+        ...(options.glob?.length ? { globs: options.glob } : {}),
+        ...(options.defaultExcludes === false ? { noDefaultExcludes: true } : {}),
+        ...(options.includeSensitive ? { includeSensitive: true } : {}),
+        ...(mode !== 'content' ? { mode } : {}),
+        ...(options.context !== undefined ? { context: options.context } : {}),
+        ...(options.max !== undefined ? { maxResults: options.max } : {})
+    });
+}
+
+/** MCP entry: tool defaults are explicit, so drop them to send the same minimal request the CLI does. */
+export function buildSearchRequestFromFields(fields: Required<FileSearchRequest>): FileSearchRequest {
+    return validateSearchRequest({
+        pattern: fields.pattern,
+        ...(fields.path ? { path: fields.path } : {}),
+        ...(fields.fixedStrings ? { fixedStrings: true } : {}),
+        ...(fields.caseInsensitive ? { caseInsensitive: true } : {}),
+        ...(fields.globs.length ? { globs: fields.globs } : {}),
+        ...(fields.noDefaultExcludes ? { noDefaultExcludes: true } : {}),
+        ...(fields.includeSensitive ? { includeSensitive: true } : {}),
+        ...(fields.mode !== 'content' ? { mode: fields.mode } : {}),
+        ...(fields.context ? { context: fields.context } : {}),
+        maxResults: fields.maxResults
+    });
+}
+
+export function validateSearchRequest(request: FileSearchRequest): FileSearchRequest {
+    const invalid = (message: string) => new CliError(message, 2, 'invalid_search');
+    const patternBytes = Buffer.byteLength(request.pattern);
+    if (patternBytes < 1 || patternBytes > FILE_SEARCH_LIMITS.patternBytes || request.pattern.includes('\0')) {
+        throw invalid(`Pattern must be 1–${FILE_SEARCH_LIMITS.patternBytes} bytes with no NUL`);
+    }
+    if (request.path) validateRelativePath(request.path, 1024);
+    if (request.globs) {
+        if (request.globs.length > FILE_SEARCH_LIMITS.globs) throw invalid(`At most ${FILE_SEARCH_LIMITS.globs} globs are allowed`);
+        for (const glob of request.globs) {
+            if (!glob || Buffer.byteLength(glob) > FILE_SEARCH_LIMITS.globBytes || glob.includes('\0')) {
+                throw invalid(`Each glob must be 1–${FILE_SEARCH_LIMITS.globBytes} bytes with no NUL`);
+            }
+        }
+    }
+    if (
+        request.context !== undefined &&
+        (!Number.isInteger(request.context) || request.context < 0 || request.context > FILE_SEARCH_LIMITS.maxContext)
+    ) {
+        throw invalid(`Context must be 0–${FILE_SEARCH_LIMITS.maxContext}`);
+    }
+    if (
+        request.maxResults !== undefined &&
+        (!Number.isInteger(request.maxResults) || request.maxResults < 1 || request.maxResults > FILE_SEARCH_LIMITS.maxResults)
+    ) {
+        throw invalid(`Max results must be 1–${FILE_SEARCH_LIMITS.maxResults}`);
+    }
+    return request;
+}
+
+/** Fails with a clear error when the agent does not advertise search, then runs it. */
+export async function runFileSearch(client: FileClient, request: FileSearchRequest): Promise<FileSearchResponse> {
+    const capabilities = await client.capabilities();
+    if (!capabilities.search) throw new CliError(SEARCH_UNSUPPORTED_MESSAGE, 5, 'search_unsupported');
+    return client.search(request);
+}
+
+export async function searchFiles(siteRef: string, pattern: string, path: string, options: SearchFilesOptions): Promise<FileSearchResponse> {
+    const request = buildSearchRequest(pattern, path, options);
+    const client = await fileClient(siteRef, ['files:list', 'files:read'], options);
+    const response = await runFileSearch(client, request);
+    if (options.json) {
+        process.stdout.write(`${JSON.stringify(response)}\n`);
+        return response;
+    }
+    const output = formatSearchResponse(response, options.context ?? 0);
+    if (output.stdout) process.stdout.write(output.stdout);
+    if (output.stderr) process.stderr.write(output.stderr);
+    return response;
+}
+
+/** rg-style output: `path:line:text`, context as `path-line-text`, `--` between non-adjacent groups. */
+export function formatSearchResponse(response: FileSearchResponse, context: number): { stdout: string; stderr: string } {
+    const clean = stripControlCharacters;
+    const out: string[] = [];
+    if (response.mode === 'files') {
+        for (const result of response.results) out.push(clean(result.path));
+    } else if (response.mode === 'count') {
+        for (const result of response.results) if ('count' in result) out.push(`${clean(result.path)}:${result.count}`);
+    } else {
+        const files = new Map<string, Map<number, { text: string; match: boolean }>>();
+        for (const result of response.results) {
+            if (!('line' in result)) continue;
+            let lines = files.get(result.path);
+            if (!lines) files.set(result.path, (lines = new Map()));
+            for (const entry of [...(result.before ?? []), ...(result.after ?? [])]) {
+                if (!lines.has(entry.line)) lines.set(entry.line, { text: entry.text, match: false });
+            }
+            lines.set(result.line, { text: result.text, match: true });
+        }
+        let previous: { path: string; line: number } | undefined;
+        for (const [path, lines] of files) {
+            for (const line of [...lines.keys()].sort((a, b) => a - b)) {
+                const entry = lines.get(line)!;
+                if (context > 0 && previous && (previous.path !== path || line > previous.line + 1)) out.push('--');
+                out.push(`${clean(path)}${entry.match ? ':' : '-'}${line}${entry.match ? ':' : '-'}${clean(entry.text)}`);
+                previous = { path, line };
+            }
+        }
+    }
+    const notes: string[] = [];
+    if (response.truncated) {
+        const reason = response.truncatedReason ? ` (${response.truncatedReason.replace('_', ' ')})` : '';
+        notes.push(`Results truncated${reason}; narrow the path or globs, or raise --max.`);
+    }
+    for (const warning of response.warnings) notes.push(`warning: ${clean(warning)}`);
+    return { stdout: out.length ? `${out.join('\n')}\n` : '', stderr: notes.length ? `${notes.join('\n')}\n` : '' };
 }
 
 export interface GetFileOptions extends FileCommandOptions {

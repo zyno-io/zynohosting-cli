@@ -20,6 +20,8 @@ export interface RequestOptions {
     body?: BodyInit | NodeJS.ReadableStream;
     timeoutMs?: number;
     bodyTimeoutMs?: number;
+    /** Abort when no body bytes arrive for this long. Opt-in: `timeoutMs` only covers the wait for headers. */
+    bodyIdleTimeoutMs?: number;
 }
 
 export interface StreamingResponse {
@@ -63,7 +65,9 @@ export async function request(url: string, options: RequestOptions = {}): Promis
             if (failure.status === 403) failure.message += permissionDeniedHint((init.headers as Headers).get('authorization'));
             throw failure;
         }
-        return response;
+        return options.bodyIdleTimeoutMs && response.body
+            ? withBodyIdleTimeout(response, options.bodyIdleTimeoutMs, controller, new URL(url).pathname)
+            : response;
     } catch (error) {
         if (error instanceof HttpError) throw error;
         if ((error as Error).name === 'AbortError') throw new HttpError(`Request timed out: ${new URL(url).pathname}`, 408, 'request_timeout');
@@ -71,6 +75,34 @@ export async function request(url: string, options: RequestOptions = {}): Promis
     } finally {
         clearTimeout(timer);
     }
+}
+
+/** Re-wrap the body so a stalled read aborts the request instead of hanging; time spent waiting on the consumer does not count. */
+function withBodyIdleTimeout(response: Response, idleMs: number, controller: AbortController, path: string): Response {
+    const upstream = response.body!.getReader();
+    let timedOut = false;
+    const body = new ReadableStream<Uint8Array>({
+        async pull(stream) {
+            const timer = setTimeout(() => {
+                timedOut = true;
+                controller.abort();
+            }, idleMs);
+            try {
+                const { done, value } = await upstream.read();
+                if (done) stream.close();
+                else stream.enqueue(value);
+            } catch (error) {
+                stream.error(timedOut ? new HttpError(`Response body timed out: ${path}`, 408, 'request_timeout') : error);
+            } finally {
+                clearTimeout(timer);
+            }
+        },
+        cancel(reason) {
+            controller.abort();
+            return upstream.cancel(reason).catch(() => {});
+        }
+    });
+    return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
 }
 
 export function requestStream(url: string, options: RequestOptions = {}): Promise<StreamingResponse> {

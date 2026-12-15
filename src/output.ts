@@ -148,3 +148,8 @@ export function forceJsonErrors(): void {
 export function jsonErrorsForced(): boolean {
     return jsonErrors;
 }
+
+/** Remove C0/C1 control characters (keeping tab) so site-provided text cannot drive a terminal with escape sequences. */
+export function stripControlCharacters(value: string): string {
+    return value.replace(/[\u0000-\u0008\u000a-\u001f\u007f-\u009f]/g, '');
+}

@@ -1,6 +1,20 @@
 import { CliError } from '../errors.js';
-import { FileDeleteResult, FileListResponse, FilePutResult, parseFileDeleteResult, parseFileList, parseFilePutResult } from '../protocol.js';
+import {
+    FileCapabilities,
+    FileDeleteResult,
+    FileListResponse,
+    FilePutResult,
+    FileSearchRequest,
+    FileSearchResponse,
+    parseFileCapabilities,
+    parseFileDeleteResult,
+    parseFileList,
+    parseFilePutResult,
+    parseFileSearchResponse
+} from '../protocol.js';
 import { request, requestJson, requestStream, StreamingResponse } from './http.js';
+
+const BODY_IDLE_TIMEOUT_MS = 60_000;
 
 export class FileClient {
     private readonly baseUrl: string;
@@ -8,7 +22,8 @@ export class FileClient {
     constructor(
         baseUrl: string,
         private readonly token: string,
-        private readonly timeoutMs = 600_000
+        private readonly timeoutMs = 600_000,
+        private readonly bodyIdleTimeoutMs = BODY_IDLE_TIMEOUT_MS
     ) {
         this.baseUrl = baseUrl.replace(/\/+$/, '');
     }
@@ -27,10 +42,33 @@ export class FileClient {
         return result;
     }
 
-    get(path: string): Promise<Response> {
+    async capabilities(): Promise<FileCapabilities> {
+        return parseFileCapabilities(await requestJson(this.url('/capabilities', {}), { headers: this.headers(), timeoutMs: this.timeoutMs }));
+    }
+
+    async search(search: FileSearchRequest): Promise<FileSearchResponse> {
+        const body = JSON.stringify(search);
+        const result = parseFileSearchResponse(
+            await requestJson(this.url('/search', {}), {
+                method: 'POST',
+                headers: this.headers({ 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(body)) }),
+                body,
+                timeoutMs: this.timeoutMs,
+                bodyIdleTimeoutMs: this.bodyIdleTimeoutMs
+            })
+        );
+        if (result.path !== (search.path ?? '') || result.mode !== (search.mode ?? 'content')) {
+            throw new CliError('Agent returned a mismatched search response', 5, 'invalid_agent_response');
+        }
+        return result;
+    }
+
+    /** `bodyIdleTimeoutMs` aborts a download whose body stalls; omitted, the body is not time-limited. */
+    get(path: string, options: { bodyIdleTimeoutMs?: number } = {}): Promise<Response> {
         return request(this.url('/content', { path }), {
             headers: this.headers({ Accept: 'application/octet-stream' }),
-            timeoutMs: this.timeoutMs
+            timeoutMs: this.timeoutMs,
+            ...(options.bodyIdleTimeoutMs ? { bodyIdleTimeoutMs: options.bodyIdleTimeoutMs } : {})
         });
     }
 

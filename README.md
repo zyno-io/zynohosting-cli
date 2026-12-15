@@ -105,6 +105,7 @@ Remote paths are relative to the site document root. Absolute paths, `..`, contr
 zynohosting files list example.com
 zynohosting files list example.com wp-content/themes --recursive
 
+zynohosting files search example.com 'add_action\(' wp-content/themes/mytheme --glob '*.php'
 zynohosting files get example.com index.html --output ./index.html
 zynohosting files put example.com ./index.html index.html
 zynohosting files rm example.com obsolete.html --yes
@@ -265,6 +266,8 @@ The MCP tools are:
 - `update_form_bot_protection`
 - `update_form_origins`
 - `list_files`
+- `search_files`
+- `read_file`
 - `get_file`
 - `put_file`
 - `delete_file`
@@ -273,6 +276,11 @@ The MCP tools are:
 - `plan_promote`
 - `apply_promote`
 - `set_not_found_handling`
+- `set_runtime`
+- `request_deploy_token`
+- `deploy_token_status`
+- `list_deploy_tokens`
+- `revoke_deploy_token`
 - `plan_download`
 - `apply_download`
 
@@ -287,7 +295,7 @@ The tenant credential is limited by explicit Hosting and Forms permissions:
 | Permission                  | Capability                                                                           |
 | --------------------------- | ------------------------------------------------------------------------------------ |
 | `hosting.sitesRead`         | List and inspect sites                                                               |
-| `hosting.filesRead`         | List files and download individual files                                             |
+| `hosting.filesRead`         | List, search, and download individual files                                          |
 | `hosting.filesWrite`        | Create and replace individual files                                                  |
 | `hosting.filesDelete`       | Delete individual files                                                              |
 | `hosting.deploy`            | Deploy production/preview content, promote preview, and change missing-page handling |

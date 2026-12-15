@@ -29,6 +29,38 @@ Options:
 
 Listings report regular files, directories, symbolic links, and other entry types as metadata. The agent never follows symbolic links.
 
+## Search file contents
+
+Search runs on the hosting agent with ripgrep, so nothing is downloaded. The pattern is a regular expression (Rust syntax, linear time) unless you pass `--fixed-strings`.
+
+```bash
+zynohosting files search example.com 'add_action\(' wp-content/themes/mytheme --glob '*.php'
+zynohosting files search example.com 'old-domain.com' -F -i -C 2
+zynohosting files search example.com 'TODO' src --files-with-matches
+```
+
+Narrow the path and globs first: searches are rate limited per site and results can be truncated.
+
+| Option                       | Purpose                                                                                        |
+| ---------------------------- | ---------------------------------------------------------------------------------------------- |
+| `-F`, `--fixed-strings`      | Treat the pattern as literal text.                                                             |
+| `-i`, `--ignore-case`        | Match case-insensitively.                                                                      |
+| `-g`, `--glob <glob>`        | Restrict paths, relative to the search path; prefix with `!` to exclude. Repeatable, up to 32. |
+| `--no-default-excludes`      | Also search cache, upload, vendor, VCS, log, archive, minified, and source-map files.          |
+| `--include-sensitive`        | Also search `wp-config.php`, `.env` files, keys, `.htpasswd`, `.user.ini`, and `auth.json`.    |
+| `-l`, `--files-with-matches` | Print only the paths of matching files.                                                        |
+| `-c`, `--count`              | Print the number of matching lines per file. Cannot be combined with `-l`.                     |
+| `-C`, `--context <n>`        | Lines of context around each match, 0 to 5.                                                    |
+| `--max <n>`                  | Maximum matching lines (or files with `-l`/`-c`), 1 to 1000; default 200.                      |
+| `--json`                     | Emit the agent response as one JSON document.                                                  |
+| `--timeout <seconds>`        | Set the request timeout; default `600`.                                                        |
+
+Output is `path:line:text`. Context lines use `path-line-text`, with `--` between separate groups. `-l` prints one path per line and `-c` prints `path:count`. A truncation note and any warnings go to standard error. Control characters in file text are removed before printing.
+
+Secrets files are skipped by default because search puts file content straight into an agent's context; pass `--include-sensitive` only when you need them.
+
+Search needs a hosting agent that supports it; otherwise the command fails with `search_unsupported`.
+
 ## Download one file
 
 ```bash
@@ -100,8 +132,8 @@ See the [Safety model](../reference/safety) for the complete isolation design.
 
 ## Permissions
 
-| Operation          | Permission            |
-| ------------------ | --------------------- |
-| List and download  | `hosting.filesRead`   |
-| Create and replace | `hosting.filesWrite`  |
-| Delete             | `hosting.filesDelete` |
+| Operation                  | Permission            |
+| -------------------------- | --------------------- |
+| List, search, and download | `hosting.filesRead`   |
+| Create and replace         | `hosting.filesWrite`  |
+| Delete                     | `hosting.filesDelete` |

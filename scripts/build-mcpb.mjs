@@ -92,6 +92,8 @@ const tools = [
     { name: 'update_form_bot_protection', description: 'Change a form’s bot protection' },
     { name: 'update_form_origins', description: 'Change the origins allowed to submit a form' },
     { name: 'list_files', description: 'List files in a site’s document root' },
+    { name: 'search_files', description: 'Search the contents of a site’s files' },
+    { name: 'read_file', description: 'Read lines of one remote text file' },
     { name: 'get_file', description: 'Download one remote file' },
     { name: 'put_file', description: 'Upload one local file' },
     { name: 'delete_file', description: 'Delete one remote file' },
